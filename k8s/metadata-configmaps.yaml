@@ -1,0 +1,1362 @@
+# Source1 Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: source1-metadata
+  namespace: droq-workflow
+data:
+  metadata-source1.json: |
+    {
+      "did": "did:droq:source:random-gen-1-v1",
+      "name": "Random Source Agent 1",
+      "type": "source",
+      "version": "1.0.0",
+      "streams": {
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.source.random-gen-1.out"
+        ]
+      },
+      "config": {
+        "generator_type": "random_integer",
+        "range": [100, 1000],
+        "interval_ms": 3000
+      },
+      "publicKey": "IQpMhIAeZwSZ6+i7YFFKaefaTLdpW+G3EF4zhcgcPgI=",
+      "privateKey": "Bnv6FgAMs8/lPp38VyId7OYY1ijwinwcdTl186unzHE=",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.source.random-gen-1.out"
+        ],
+        "read": []
+      },
+      "dependencies": []
+    }
+---
+# Modulo Agent Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mod-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:agent:modulo-v1",
+      "name": "Modulo Agent",
+      "type": "compute",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out"
+        ]
+      },
+      "config": {
+        "operation": "modulo",
+        "divisor": 10
+      },
+      "publicKey": "modulo-agent-public-key",
+      "privateKey": "modulo-agent-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Divide Agent Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: div-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:agent:divide-v1",
+      "name": "Divide Agent",
+      "type": "compute",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out"
+        ]
+      },
+      "config": {
+        "operation": "divide",
+        "divisor": 2
+      },
+      "publicKey": "divide-agent-public-key",
+      "privateKey": "divide-agent-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Console Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-console-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:console-logger-v1",
+      "name": "Console Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in"
+        ]
+      },
+      "config": {
+        "output_type": "console"
+      },
+      "publicKey": "console-sink-public-key",
+      "privateKey": "console-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Database Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-database-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:database-writer-v1",
+      "name": "Database Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in"
+        ]
+      },
+      "config": {
+        "output_type": "database"
+      },
+      "publicKey": "database-sink-public-key",
+      "privateKey": "database-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Metrics Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-metrics-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:metrics-collector-v1",
+      "name": "Metrics Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "config": {
+        "output_type": "metrics"
+      },
+      "publicKey": "metrics-sink-public-key",
+      "privateKey": "metrics-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Condition Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-condition-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:condition-v1",
+      "name": "Condition Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "config": {
+        "operation": "condition",
+        "condition": "value > 1000"
+      },
+      "publicKey": "condition-operator-public-key",
+      "privateKey": "condition-operator-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Merge Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-merge-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:merge-v1",
+      "name": "Merge Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out",
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out",
+          "streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ]
+      },
+      "config": {
+        "operation": "merge"
+      },
+      "publicKey": "merge-operator-public-key",
+      "privateKey": "merge-operator-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out",
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out",
+          "streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Split Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-split-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:split-v1",
+      "name": "Split Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in",
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in",
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "config": {
+        "operation": "split"
+      },
+      "publicKey": "split-operator-public-key",
+      "privateKey": "split-operator-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in",
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in",
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Source2 Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: source2-metadata
+  namespace: droq-workflow
+data:
+  metadata-source2.json: |
+    {
+      "did": "did:droq:source:random-gen-2-v1",
+      "name": "Random Source Agent 2",
+      "type": "source",
+      "version": "1.0.0",
+      "streams": {
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.source.random-gen-2.out"
+        ]
+      },
+      "config": {
+        "generator_type": "random_integer",
+        "range": [100, 1000],
+        "interval_ms": 3000
+      },
+      "publicKey": "dsSyNX7a7q9By1FjXFMlDQER2LQpwCYejKD9CWdEfEc=",
+      "privateKey": "HnSi05w8TdpAsLeDiwM0NTKKZsOsR5H9NKoIHW4iLz8=",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.source.random-gen-2.out"
+        ],
+        "read": []
+      },
+      "dependencies": []
+    }
+---
+# Modulo Agent Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mod-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:agent:modulo-v1",
+      "name": "Modulo Agent",
+      "type": "compute",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out"
+        ]
+      },
+      "config": {
+        "operation": "modulo",
+        "divisor": 10
+      },
+      "publicKey": "modulo-agent-public-key",
+      "privateKey": "modulo-agent-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Divide Agent Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: div-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:agent:divide-v1",
+      "name": "Divide Agent",
+      "type": "compute",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out"
+        ]
+      },
+      "config": {
+        "operation": "divide",
+        "divisor": 2
+      },
+      "publicKey": "divide-agent-public-key",
+      "privateKey": "divide-agent-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Console Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-console-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:console-logger-v1",
+      "name": "Console Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in"
+        ]
+      },
+      "config": {
+        "output_type": "console"
+      },
+      "publicKey": "console-sink-public-key",
+      "privateKey": "console-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Database Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-database-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:database-writer-v1",
+      "name": "Database Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in"
+        ]
+      },
+      "config": {
+        "output_type": "database"
+      },
+      "publicKey": "database-sink-public-key",
+      "privateKey": "database-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Metrics Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-metrics-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:metrics-collector-v1",
+      "name": "Metrics Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "config": {
+        "output_type": "metrics"
+      },
+      "publicKey": "metrics-sink-public-key",
+      "privateKey": "metrics-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Condition Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-condition-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:condition-v1",
+      "name": "Condition Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "config": {
+        "operation": "condition",
+        "condition": "value > 1000"
+      },
+      "publicKey": "condition-operator-public-key",
+      "privateKey": "condition-operator-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Merge Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-merge-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:merge-v1",
+      "name": "Merge Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out",
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out",
+          "streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ]
+      },
+      "config": {
+        "operation": "merge"
+      },
+      "publicKey": "merge-operator-public-key",
+      "privateKey": "merge-operator-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out",
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out",
+          "streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Split Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-split-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:split-v1",
+      "name": "Split Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in",
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in",
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "config": {
+        "operation": "split"
+      },
+      "publicKey": "split-operator-public-key",
+      "privateKey": "split-operator-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in",
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in",
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Source3 Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: source3-metadata
+  namespace: droq-workflow
+data:
+  metadata-source3.json: |
+    {
+      "did": "did:droq:source:random-gen-3-v1",
+      "name": "Random Source Agent 3",
+      "type": "source",
+      "version": "1.0.0",
+      "streams": {
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.private.source.random-gen-3.out"
+        ]
+      },
+      "config": {
+        "generator_type": "random_integer",
+        "range": [100, 1000],
+        "interval_ms": 3000
+      },
+      "publicKey": "source3-public-key",
+      "privateKey": "source3-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.private.source.random-gen-3.out"
+        ],
+        "read": []
+      },
+      "dependencies": []
+    }
+---
+# Source4 Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: source4-metadata
+  namespace: droq-workflow
+data:
+  metadata-source4.json: |
+    {
+      "did": "did:droq:source:random-gen-4-v1",
+      "name": "Random Source Agent 4",
+      "type": "source",
+      "version": "1.0.0",
+      "streams": {
+        "publish": [
+          "streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out"
+        ]
+      },
+      "config": {
+        "generator_type": "random_integer",
+        "range": [100, 1000],
+        "interval_ms": 3000
+      },
+      "publicKey": "source4-public-key",
+      "privateKey": "source4-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out"
+        ],
+        "read": []
+      },
+      "dependencies": []
+    }
+---
+# Sum Agent Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sum-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:agent:sum-v1",
+      "name": "Sum Agent",
+      "type": "compute",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.source.random-gen-1.out",
+          "streams.droq.droq_stream_workflow.local.public.source.random-gen-2.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.agent.sum.out"
+        ]
+      },
+      "config": {
+        "operation": "sum"
+      },
+      "publicKey": "BUP3+EaVxPkiIOiqERS+/tm+NcZH3zIYaQviOU6LBC8=",
+      "privateKey": "RtiI8WLD3tifMHfzaiDKRDI1j7kgKD6yCTwO2yWHdWU=",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.agent.sum.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.source.random-gen-1.out",
+          "streams.droq.droq_stream_workflow.local.public.source.random-gen-2.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Modulo Agent Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mod-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:agent:modulo-v1",
+      "name": "Modulo Agent",
+      "type": "compute",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out"
+        ]
+      },
+      "config": {
+        "operation": "modulo",
+        "divisor": 10
+      },
+      "publicKey": "modulo-agent-public-key",
+      "privateKey": "modulo-agent-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Divide Agent Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: div-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:agent:divide-v1",
+      "name": "Divide Agent",
+      "type": "compute",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out"
+        ]
+      },
+      "config": {
+        "operation": "divide",
+        "divisor": 2
+      },
+      "publicKey": "divide-agent-public-key",
+      "privateKey": "divide-agent-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Console Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-console-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:console-logger-v1",
+      "name": "Console Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in"
+        ]
+      },
+      "config": {
+        "output_type": "console"
+      },
+      "publicKey": "console-sink-public-key",
+      "privateKey": "console-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Database Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-database-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:database-writer-v1",
+      "name": "Database Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in"
+        ]
+      },
+      "config": {
+        "output_type": "database"
+      },
+      "publicKey": "database-sink-public-key",
+      "privateKey": "database-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Metrics Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-metrics-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:metrics-collector-v1",
+      "name": "Metrics Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "config": {
+        "output_type": "metrics"
+      },
+      "publicKey": "metrics-sink-public-key",
+      "privateKey": "metrics-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Condition Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-condition-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:condition-v1",
+      "name": "Condition Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "config": {
+        "operation": "condition",
+        "condition": "value > 1000"
+      },
+      "publicKey": "condition-operator-public-key",
+      "privateKey": "condition-operator-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Merge Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-merge-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:merge-v1",
+      "name": "Merge Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out",
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out",
+          "streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ]
+      },
+      "config": {
+        "operation": "merge"
+      },
+      "publicKey": "merge-operator-public-key",
+      "privateKey": "merge-operator-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out",
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out",
+          "streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Split Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-split-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:split-v1",
+      "name": "Split Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in",
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in",
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "config": {
+        "operation": "split"
+      },
+      "publicKey": "split-operator-public-key",
+      "privateKey": "split-operator-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in",
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in",
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Multiply Agent Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mul-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:agent:multiply-v1",
+      "name": "Multiply Agent",
+      "type": "compute",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.agent.sum.out",
+          "streams.droq.droq_stream_workflow.local.private.source.random-gen-3.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "config": {
+        "operation": "multiply",
+        "multiplier": 2
+      },
+      "publicKey": "hswTvuv53acZg3J8ei3Be+Mj88I4b9I84LXMM10ljGs=",
+      "privateKey": "kGus+xeJ56927SGUXXV77UEkNWPuvndN+tY7P4yIabI=",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.agent.sum.out",
+          "streams.droq.droq_stream_workflow.local.private.source.random-gen-3.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Modulo Agent Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mod-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:agent:modulo-v1",
+      "name": "Modulo Agent",
+      "type": "compute",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out"
+        ]
+      },
+      "config": {
+        "operation": "modulo",
+        "divisor": 10
+      },
+      "publicKey": "modulo-agent-public-key",
+      "privateKey": "modulo-agent-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Divide Agent Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: div-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:agent:divide-v1",
+      "name": "Divide Agent",
+      "type": "compute",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out"
+        ]
+      },
+      "config": {
+        "operation": "divide",
+        "divisor": 2
+      },
+      "publicKey": "divide-agent-public-key",
+      "privateKey": "divide-agent-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Console Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-console-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:console-logger-v1",
+      "name": "Console Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in"
+        ]
+      },
+      "config": {
+        "output_type": "console"
+      },
+      "publicKey": "console-sink-public-key",
+      "privateKey": "console-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Database Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-database-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:database-writer-v1",
+      "name": "Database Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in"
+        ]
+      },
+      "config": {
+        "output_type": "database"
+      },
+      "publicKey": "database-sink-public-key",
+      "privateKey": "database-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Metrics Sink Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-metrics-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:sink:metrics-collector-v1",
+      "name": "Metrics Sink Agent",
+      "type": "sink",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "config": {
+        "output_type": "metrics"
+      },
+      "publicKey": "metrics-sink-public-key",
+      "privateKey": "metrics-sink-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Condition Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-condition-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:condition-v1",
+      "name": "Condition Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "config": {
+        "operation": "condition",
+        "condition": "value > 1000"
+      },
+      "publicKey": "condition-operator-public-key",
+      "privateKey": "condition-operator-private-key",
+      "permissions": {
+        "write": [],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Merge Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-merge-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:merge-v1",
+      "name": "Merge Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out",
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out",
+          "streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ]
+      },
+      "config": {
+        "operation": "merge"
+      },
+      "publicKey": "merge-operator-public-key",
+      "privateKey": "merge-operator-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.private.agent.modulo.out",
+          "streams.droq.droq_stream_workflow.local.private.agent.divide.out",
+          "streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out"
+        ]
+      },
+      "dependencies": []
+    }
+---
+# Split Operator Metadata
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operator-split-metadata
+  namespace: droq-workflow
+data:
+  metadata.json: |
+    {
+      "did": "did:droq:operator:split-v1",
+      "name": "Split Operator",
+      "type": "operator",
+      "version": "1.0.0",
+      "streams": {
+        "subscribe": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ],
+        "publish": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in",
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in",
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ]
+      },
+      "config": {
+        "operation": "split"
+      },
+      "publicKey": "split-operator-public-key",
+      "privateKey": "split-operator-private-key",
+      "permissions": {
+        "write": [
+          "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in",
+          "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in",
+          "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+        ],
+        "read": [
+          "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+        ]
+      },
+      "dependencies": []
+    }

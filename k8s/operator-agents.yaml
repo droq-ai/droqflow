@@ -1,0 +1,200 @@
+# Condition Operator
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-operator-condition
+  namespace: droq-workflow
+  labels:
+    app: droq-operator-condition
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-operator-condition
+  template:
+    metadata:
+      labels:
+        app: droq-operator-condition
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-operator-condition"
+        dapr.io/app-port: "8012"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: operator-condition
+        image: droq-operators:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8012
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-operator-condition"
+        - name: DAPR_APP_PORT
+          value: "8012"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        - name: OPERATOR_TYPE
+          value: "condition"
+        volumeMounts:
+        - name: operator-condition-metadata
+          mountPath: /app/metadata.json
+          subPath: metadata.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: operator-condition-metadata
+        configMap:
+          name: operator-condition-metadata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-operator-condition
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-operator-condition
+  ports:
+  - port: 8012
+    targetPort: 8012
+---
+# Merge Operator
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-operator-merge
+  namespace: droq-workflow
+  labels:
+    app: droq-operator-merge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-operator-merge
+  template:
+    metadata:
+      labels:
+        app: droq-operator-merge
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-operator-merge"
+        dapr.io/app-port: "8013"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: operator-merge
+        image: droq-operators:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8013
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-operator-merge"
+        - name: DAPR_APP_PORT
+          value: "8013"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        - name: OPERATOR_TYPE
+          value: "merge"
+        volumeMounts:
+        - name: operator-merge-metadata
+          mountPath: /app/metadata.json
+          subPath: metadata.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: operator-merge-metadata
+        configMap:
+          name: operator-merge-metadata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-operator-merge
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-operator-merge
+  ports:
+  - port: 8013
+    targetPort: 8013
+---
+# Split Operator
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-operator-split
+  namespace: droq-workflow
+  labels:
+    app: droq-operator-split
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-operator-split
+  template:
+    metadata:
+      labels:
+        app: droq-operator-split
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-operator-split"
+        dapr.io/app-port: "8014"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: operator-split
+        image: droq-operators:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8014
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-operator-split"
+        - name: DAPR_APP_PORT
+          value: "8014"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        - name: OPERATOR_TYPE
+          value: "split"
+        volumeMounts:
+        - name: operator-split-metadata
+          mountPath: /app/metadata.json
+          subPath: metadata.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: operator-split-metadata
+        configMap:
+          name: operator-split-metadata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-operator-split
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-operator-split
+  ports:
+  - port: 8014
+    targetPort: 8014

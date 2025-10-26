@@ -1,0 +1,259 @@
+# Source1 Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-source1
+  namespace: droq-workflow
+  labels:
+    app: droq-source1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-source1
+  template:
+    metadata:
+      labels:
+        app: droq-source1
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-source1"
+        dapr.io/app-port: "8001"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: source1
+        image: droq-source:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8001
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-source1"
+        - name: DAPR_APP_PORT
+          value: "8001"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        volumeMounts:
+        - name: source1-metadata
+          mountPath: /app/metadata-source1.json
+          subPath: metadata-source1.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: source1-metadata
+        configMap:
+          name: source1-metadata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-source1
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-source1
+  ports:
+  - port: 8001
+    targetPort: 8001
+---
+# Source2 Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-source2
+  namespace: droq-workflow
+  labels:
+    app: droq-source2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-source2
+  template:
+    metadata:
+      labels:
+        app: droq-source2
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-source2"
+        dapr.io/app-port: "8002"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: source2
+        image: droq-source:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8002
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-source2"
+        - name: DAPR_APP_PORT
+          value: "8002"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        volumeMounts:
+        - name: source2-metadata
+          mountPath: /app/metadata-source2.json
+          subPath: metadata-source2.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: source2-metadata
+        configMap:
+          name: source2-metadata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-source2
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-source2
+  ports:
+  - port: 8002
+    targetPort: 8002
+---
+# Source3 Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-source3
+  namespace: droq-workflow
+  labels:
+    app: droq-source3
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-source3
+  template:
+    metadata:
+      labels:
+        app: droq-source3
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-source3"
+        dapr.io/app-port: "8003"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: source3
+        image: droq-source:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8003
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-source3"
+        - name: DAPR_APP_PORT
+          value: "8003"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        volumeMounts:
+        - name: source3-metadata
+          mountPath: /app/metadata-source3.json
+          subPath: metadata-source3.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: source3-metadata
+        configMap:
+          name: source3-metadata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-source3
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-source3
+  ports:
+  - port: 8003
+    targetPort: 8003
+---
+# Source4 Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-source4
+  namespace: droq-workflow
+  labels:
+    app: droq-source4
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-source4
+  template:
+    metadata:
+      labels:
+        app: droq-source4
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-source4"
+        dapr.io/app-port: "8004"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: source4
+        image: droq-source:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8004
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-source4"
+        - name: DAPR_APP_PORT
+          value: "8004"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        volumeMounts:
+        - name: source4-metadata
+          mountPath: /app/metadata-source4.json
+          subPath: metadata-source4.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: source4-metadata
+        configMap:
+          name: source4-metadata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-source4
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-source4
+  ports:
+  - port: 8004
+    targetPort: 8004

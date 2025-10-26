@@ -1,0 +1,52 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dapr-components
+  namespace: droq-workflow
+data:
+  dapr-components.yml: |
+    apiVersion: dapr.io/v1alpha1
+    kind: Component
+    metadata:
+      name: jetstream-pubsub
+      namespace: droq-workflow
+    spec:
+      type: pubsub.jetstream
+      version: v1
+      metadata:
+        - name: natsURL
+          value: "nats://droq-nats-server:4222"
+        - name: streamName
+          value: "DROQ_STREAM"
+        - name: durableName
+          value: "droq-durable"
+        - name: queueGroupName
+          value: "droq-queue"
+    ---
+    apiVersion: dapr.io/v1alpha1
+    kind: Component
+    metadata:
+      name: redis-state
+      namespace: droq-workflow
+    spec:
+      type: state.redis
+      version: v1
+      metadata:
+        - name: redisHost
+          value: "droq-redis:6379"
+        - name: redisPassword
+          value: ""
+    ---
+    apiVersion: dapr.io/v1alpha1
+    kind: Component
+    metadata:
+      name: redis-pubsub
+      namespace: droq-workflow
+    spec:
+      type: pubsub.redis
+      version: v1
+      metadata:
+        - name: redisHost
+          value: "droq-redis:6379"
+        - name: redisPassword
+          value: ""

@@ -12,6 +12,7 @@ import sys
 import os
 from pathlib import Path
 from typing import Dict, Any
+from aiohttp import web
 
 # Add sdk directory to path
 sys.path.append(str(Path(__file__).parent.parent.parent / "sdk"))
@@ -31,6 +32,11 @@ class UnifiedOperatorRunner:
         self.operator = None
         self.operator_type = ""
         self.config = {}
+        self.health_status = "starting"
+        self.message_count = 0
+        self.last_message_time = None
+        self.input_streams = []
+        self.output_streams = []
     
     async def initialize(self):
         """Initialize the operator runner"""
@@ -82,10 +88,44 @@ class UnifiedOperatorRunner:
                     self.operator.set_streams(input_streams[0] if input_streams else "", output_streams)
             
             self.logger.info(f"Unified operator runner initialized for {self.operator_type}")
+            self.health_status = "ready"
             
         except Exception as e:
             self.logger.error(f"Failed to initialize unified operator runner: {e}")
             raise
+    
+    async def health_check(self, request):
+        """Health check endpoint for Dapr"""
+        health_data = {
+            "status": self.health_status,
+            "operator_type": self.operator_type,
+            "message_count": self.message_count,
+            "last_message_time": self.last_message_time,
+            "input_streams": self.input_streams,
+            "output_streams": self.output_streams,
+            "nats_connected": self.sdk.nats_client.is_connected if self.sdk and self.sdk.nats_client else False,
+            "config": self.config
+        }
+        
+        status_code = 200 if self.health_status == "ready" else 503
+        return web.json_response(health_data, status=status_code)
+    
+    async def start_health_server(self):
+        """Start HTTP health check server"""
+        app = web.Application()
+        app.router.add_get('/health', self.health_check)
+        app.router.add_get('/healthz', self.health_check)  # Kubernetes style
+        
+        # Get port from environment variable
+        port = int(os.getenv("DAPR_APP_PORT", "3009"))
+        
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, '0.0.0.0', port)
+        await site.start()
+        
+        self.logger.info(f"Health check server started on port {port}")
+        return runner
     
     async def process_message(self, message, stream_path: str = ""):
         """Process incoming message using the appropriate operator"""
@@ -98,6 +138,10 @@ class UnifiedOperatorRunner:
             else:
                 self.logger.error(f"Unexpected message type: {type(message)}")
                 return
+            
+            # Update health metrics
+            self.message_count += 1
+            self.last_message_time = asyncio.get_event_loop().time()
             
             if self.operator_type == "condition":
                 # Condition operator
@@ -133,11 +177,16 @@ class UnifiedOperatorRunner:
         try:
             await self.initialize()
             
-            # Get input streams from metadata
-            input_streams = self.sdk.config.streams.get("subscribe", [])
-            self.logger.info(f"Found {len(input_streams)} input streams: {input_streams}")
+            # Start health check server
+            health_runner = await self.start_health_server()
             
-            if not input_streams:
+            # Get input streams from metadata
+            self.input_streams = self.sdk.config.streams.get("subscribe", [])
+            self.output_streams = self.sdk.config.streams.get("publish", [])
+            self.logger.info(f"Found {len(self.input_streams)} input streams: {self.input_streams}")
+            self.logger.info(f"Found {len(self.output_streams)} output streams: {self.output_streams}")
+            
+            if not self.input_streams:
                 self.logger.warning("No input streams configured")
                 return
             
@@ -145,7 +194,7 @@ class UnifiedOperatorRunner:
             if self.operator_type == "merge":
                 # Merge operator can have multiple inputs - run subscriptions concurrently
                 tasks = []
-                for i, stream in enumerate(input_streams):
+                for i, stream in enumerate(self.input_streams):
                     try:
                         # Create a simple handler that captures the stream name
                         async def handler(message, stream_name=stream):
@@ -154,9 +203,9 @@ class UnifiedOperatorRunner:
                         # Create a task for each subscription
                         task = asyncio.create_task(self.sdk.subscribe_to_stream(stream, handler))
                         tasks.append(task)
-                        self.logger.info(f"Created subscription task {i+1}/{len(input_streams)}: {stream}")
+                        self.logger.info(f"Created subscription task {i+1}/{len(self.input_streams)}: {stream}")
                     except Exception as e:
-                        self.logger.error(f"Failed to create subscription task {i+1}/{len(input_streams)} ({stream}): {e}")
+                        self.logger.error(f"Failed to create subscription task {i+1}/{len(self.input_streams)} ({stream}): {e}")
                 
                 # Wait for all subscription tasks to complete (they run forever)
                 if tasks:
@@ -165,7 +214,7 @@ class UnifiedOperatorRunner:
             else:
                 # Condition and split operators have single input
                 await self.sdk.subscribe_to_stream(
-                    input_streams[0],
+                    self.input_streams[0],
                     self.process_message
                 )
             
@@ -180,6 +229,10 @@ class UnifiedOperatorRunner:
         except Exception as e:
             self.logger.error(f"Unified operator runner error: {e}")
             raise
+        finally:
+            self.health_status = "stopping"
+            if 'health_runner' in locals():
+                await health_runner.cleanup()
 
 
 async def main():

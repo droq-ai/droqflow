@@ -1,0 +1,143 @@
+# NATS Server
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-nats-server
+  namespace: droq-workflow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-nats-server
+  template:
+    metadata:
+      labels:
+        app: droq-nats-server
+    spec:
+      containers:
+      - name: nats
+        image: nats:2.10-alpine
+        ports:
+        - containerPort: 4222
+        - containerPort: 8222
+        - containerPort: 6222
+        command:
+        - nats-server
+        - --jetstream
+        - --config
+        - /etc/nats/nats.conf
+        volumeMounts:
+        - name: nats-config
+          mountPath: /etc/nats
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+      volumes:
+      - name: nats-config
+        configMap:
+          name: nats-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-nats-server
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-nats-server
+  ports:
+  - name: client
+    port: 4222
+    targetPort: 4222
+  - name: monitor
+    port: 8222
+    targetPort: 8222
+  - name: cluster
+    port: 6222
+    targetPort: 6222
+---
+# Redis
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-redis
+  namespace: droq-workflow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-redis
+  template:
+    metadata:
+      labels:
+        app: droq-redis
+    spec:
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        ports:
+        - containerPort: 6379
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-redis
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-redis
+  ports:
+  - port: 6379
+    targetPort: 6379
+---
+# Zipkin
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-zipkin
+  namespace: droq-workflow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-zipkin
+  template:
+    metadata:
+      labels:
+        app: droq-zipkin
+    spec:
+      containers:
+      - name: zipkin
+        image: openzipkin/zipkin:latest
+        ports:
+        - containerPort: 9411
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "200m"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-zipkin
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-zipkin
+  ports:
+  - port: 9411
+    targetPort: 9411

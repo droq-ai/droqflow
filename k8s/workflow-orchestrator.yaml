@@ -1,0 +1,66 @@
+# Workflow Orchestrator
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-workflow-orchestrator
+  namespace: droq-workflow
+  labels:
+    app: droq-workflow-orchestrator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-workflow-orchestrator
+  template:
+    metadata:
+      labels:
+        app: droq-workflow-orchestrator
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-workflow-orchestrator"
+        dapr.io/app-port: "8000"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: workflow-orchestrator
+        image: droq-workflow-orchestrator:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8000
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-workflow-orchestrator"
+        - name: DAPR_APP_PORT
+          value: "8000"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        - name: WORKFLOW_FILE
+          value: "/app/flow.yml"
+        volumeMounts:
+        - name: workflow-config
+          mountPath: /app/flow.yml
+          subPath: flow.yml
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "200m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+      volumes:
+      - name: workflow-config
+        configMap:
+          name: workflow-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-workflow-orchestrator
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-workflow-orchestrator
+  ports:
+  - port: 8000
+    targetPort: 8000

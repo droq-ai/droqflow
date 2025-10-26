@@ -1,0 +1,247 @@
+# Sum Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-sum
+  namespace: droq-workflow
+  labels:
+    app: droq-sum
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-sum
+  template:
+    metadata:
+      labels:
+        app: droq-sum
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-sum"
+        dapr.io/app-port: "8005"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: sum
+        image: droq-sum:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8005
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-sum"
+        - name: DAPR_APP_PORT
+          value: "8005"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        volumeMounts:
+        - name: sum-metadata
+          mountPath: /app/metadata.json
+          subPath: metadata.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: sum-metadata
+        configMap:
+          name: sum-metadata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-sum
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-sum
+  ports:
+  - port: 8005
+    targetPort: 8005
+---
+# Multiply Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-mul
+  namespace: droq-workflow
+  labels:
+    app: droq-mul
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-mul
+  template:
+    metadata:
+      labels:
+        app: droq-mul
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-mul"
+        dapr.io/app-port: "8006"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: mul
+        image: droq-mul:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8006
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-mul"
+        - name: DAPR_APP_PORT
+          value: "8006"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        volumeMounts:
+        - name: mul-metadata
+          mountPath: /app/metadata.json
+          subPath: metadata.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: mul-metadata
+        configMap:
+          name: mul-metadata
+---
+# Modulo Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-mod
+  namespace: droq-workflow
+  labels:
+    app: droq-mod
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-mod
+  template:
+    metadata:
+      labels:
+        app: droq-mod
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-mod"
+        dapr.io/app-port: "8006"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: mod
+        image: droq-mod:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8006
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-mod"
+        - name: DAPR_APP_PORT
+          value: "8006"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        volumeMounts:
+        - name: mod-metadata
+          mountPath: /app/metadata.json
+          subPath: metadata.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: mod-metadata
+        configMap:
+          name: mod-metadata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-mod
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-mod
+  ports:
+  - port: 8006
+    targetPort: 8006
+---
+# Divide Agent
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-div
+  namespace: droq-workflow
+  labels:
+    app: droq-div
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-div
+  template:
+    metadata:
+      labels:
+        app: droq-div
+      annotations:
+        dapr.io/enabled: "true"
+        dapr.io/app-id: "droq-div"
+        dapr.io/app-port: "8007"
+        dapr.io/config: "dapr-config"
+        dapr.io/log-level: "info"
+    spec:
+      containers:
+      - name: div
+        image: droq-div:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8007
+        env:
+        - name: DAPR_APP_ID
+          value: "droq-div"
+        - name: DAPR_APP_PORT
+          value: "8007"
+        - name: NATS_URL
+          value: "nats://droq-nats-server:4222"
+        volumeMounts:
+        - name: div-metadata
+          mountPath: /app/metadata.json
+          subPath: metadata.json
+        resources:
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+      volumes:
+      - name: div-metadata
+        configMap:
+          name: div-metadata
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-div
+  namespace: droq-workflow
+spec:
+  selector:
+    app: droq-div
+  ports:
+  - port: 8007
+    targetPort: 8007

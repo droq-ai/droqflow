@@ -11,6 +11,8 @@ import logging
 import random
 import sys
 from pathlib import Path
+from aiohttp import web
+import os
 
 # Add sdk directory to path
 sys.path.append(str(Path(__file__).parent.parent.parent / "sdk"))
@@ -35,6 +37,9 @@ class RandomSourceAgent:
         self.range_min = 1
         self.range_max = 50
         self.generator_type = "random_integer"
+        self.health_status = "starting"
+        self.message_count = 0
+        self.last_message_time = None
     
     async def initialize(self):
         """Initialize the agent"""
@@ -66,6 +71,39 @@ class RandomSourceAgent:
         self.generator_type = config.get('generator', 'random_integer')
         
         self.logger.info(f"Random source agent initialized: {self.generator_type}, range=[{self.range_min}, {self.range_max}], interval={self.interval_ms}ms")
+        self.health_status = "ready"
+    
+    async def health_check(self, request):
+        """Health check endpoint for Dapr"""
+        health_data = {
+            "status": self.health_status,
+            "message_count": self.message_count,
+            "last_message_time": self.last_message_time or "never",
+            "generator_type": self.generator_type,
+            "range": [self.range_min, self.range_max],
+            "interval_ms": self.interval_ms,
+            "nats_connected": self.sdk.nats_client.nc.is_connected if self.sdk and self.sdk.nats_client and self.sdk.nats_client.nc else False
+        }
+        
+        status_code = 200 if self.health_status == "ready" else 503
+        return web.json_response(health_data, status=status_code)
+    
+    async def start_health_server(self):
+        """Start HTTP health check server"""
+        app = web.Application()
+        app.router.add_get('/health', self.health_check)
+        app.router.add_get('/healthz', self.health_check)  # Kubernetes style
+        
+        # Get port from environment variable
+        port = int(os.getenv("DAPR_APP_PORT", "3001"))
+        
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, '0.0.0.0', port)
+        await site.start()
+        
+        self.logger.info(f"Health check server started on port {port}")
+        return runner
     
     def _generate_value(self):
         """Generate a random value based on configuration"""
@@ -91,6 +129,8 @@ class RandomSourceAgent:
         success = await self.sdk.publish_message(output_stream, output_data)
         
         if success:
+            self.message_count += 1
+            self.last_message_time = asyncio.get_event_loop().time()
             self.logger.info(f"Published random value: {value}")
         else:
             self.logger.error("Failed to publish random value")
@@ -110,6 +150,9 @@ class RandomSourceAgent:
         """Start the agent"""
         await self.initialize()
         
+        # Start health check server
+        health_runner = await self.start_health_server()
+        
         # Start generation loop
         generation_task = asyncio.create_task(self._generation_loop())
         
@@ -119,7 +162,9 @@ class RandomSourceAgent:
             self.logger.info("Random source agent stopped by user")
         finally:
             self.running = False
+            self.health_status = "stopping"
             generation_task.cancel()
+            await health_runner.cleanup()
 
 
 async def main():

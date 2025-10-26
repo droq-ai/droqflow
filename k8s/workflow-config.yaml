@@ -1,0 +1,311 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: workflow-config
+  namespace: droq-workflow
+data:
+  flow.yml: |
+    workflow:
+      name: droq_stream_workflow
+      version: "2.0.0"
+      description: >
+        Droq stream-first workflow demonstrating:
+        - Stream-first DAG architecture with multi-agent systems
+        - Multiple sources generating random signals
+        - Compute agents (sum, multiply) processing streams
+        - Conditional branching with CEL expressions
+        - Fan-out (split) and fan-in (merge) operations
+        - Decentralized pub/sub messaging with NATS JetStream
+        - Message-level encryption with DID-based identity
+        - Production-ready with comprehensive monitoring
+        - Execution orchestration via dapr
+
+      # ============================================
+      # STREAM DECLARATIONS
+      # ============================================
+      streams:
+        namespace: "streams.droq.droq_stream_workflow"
+        sources:
+          - streams.droq.droq_stream_workflow.local.public.source.random-gen-1.out
+          - streams.droq.droq_stream_workflow.local.public.source.random-gen-2.out
+          - streams.droq.droq_stream_workflow.local.private.source.random-gen-3.out
+          - streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out
+
+        internal:
+          # Agent 1: Sum
+          - streams.droq.droq_stream_workflow.local.public.agent.sum.in
+          - streams.droq.droq_stream_workflow.local.public.agent.sum.out
+          
+          # Agent 2: Multiply
+          - streams.droq.droq_stream_workflow.local.private.agent.multiply.in
+          - streams.droq.droq_stream_workflow.local.private.agent.multiply.out
+          
+          # Condition Router
+          - streams.droq.droq_stream_workflow.local.public.agent.condition-router.in
+          
+          # Agent 4: Modulo (true branch)
+          - streams.droq.droq_stream_workflow.local.public.agent.modulo.in
+          - streams.droq.droq_stream_workflow.local.public.agent.modulo.out
+          
+          # Agent 5: Divide (false branch)
+          - streams.droq.droq_stream_workflow.local.private.agent.divide.in
+          - streams.droq.droq_stream_workflow.local.private.agent.divide.out
+          
+          # Merge node
+          - streams.droq.droq_stream_workflow.local.public.agent.merge.in
+          - streams.droq.droq_stream_workflow.local.public.agent.merge.out
+          
+          # Split node
+          - streams.droq.droq_stream_workflow.local.public.agent.split.in
+
+        sinks:
+          - streams.droq.droq_stream_workflow.local.public.sink.console-logger.in
+          - streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in
+          - streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in
+
+      # ============================================
+      # NODE DEFINITIONS (OPERATORS)
+      # ============================================
+      nodes:
+        # ----------------------------------------
+        # SOURCE NODES
+        # ----------------------------------------
+        - name: source1
+          type: stream-source
+          did: did:droq:source:random-gen-1-v1
+          output: streams.droq.droq_stream_workflow.local.public.source.random-gen-1.out
+          source_code:
+            path: "./agents/source"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./agents/source/Dockerfile"
+          config:
+            generator: random_integer
+            range: [1, 50]
+            interval_ms: 1000
+
+        - name: source2
+          type: stream-source
+          did: did:droq:source:random-gen-2-v1
+          output: streams.droq.droq_stream_workflow.local.public.source.random-gen-2.out
+          source_code:
+            path: "./agents/source"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./agents/source/Dockerfile"
+          config:
+            generator: random_integer
+            range: [10, 100]
+            interval_ms: 1500
+
+        # ----------------------------------------
+        # COMPUTE NODES
+        # ----------------------------------------
+        - name: agent_sum
+          type: compute
+          did: did:droq:agent:sum-v1
+          inputs:
+            - streams.droq.droq_stream_workflow.local.public.source.random-gen-1.out
+            - streams.droq.droq_stream_workflow.local.public.source.random-gen-2.out
+          operation: sum
+          output: streams.droq.droq_stream_workflow.local.public.agent.sum.out
+          source_code:
+            path: "./agents/sum"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./agents/sum/Dockerfile"
+          config:
+            description: "Sums values from two input streams"
+            docker_image: "droq/agent-sum:v1"
+
+        - name: agent_multiply
+          type: compute
+          did: did:droq:agent:multiply-v1
+          inputs:
+            - streams.droq.droq_stream_workflow.local.public.agent.sum.out
+            - streams.droq.droq_stream_workflow.local.private.source.random-gen-3.out
+          operation: multiply
+          output: streams.droq.droq_stream_workflow.local.private.agent.multiply.out
+          source_code:
+            path: "./agents/mul"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./agents/mul/Dockerfile"
+          config:
+            description: "Multiplies sum result with source3"
+            docker_image: "droq/agent-multiply:v1"
+
+        # ----------------------------------------
+        # CONDITIONAL BRANCHING
+        # ----------------------------------------
+        - name: branch_product_gt_50
+          type: condition
+          did: did:droq:operator:condition-v1
+          input: streams.droq.droq_stream_workflow.local.private.agent.multiply.out
+          expression: "value > 50.0"
+          true_target: agent_modulo
+          false_target: agent_divide
+          source_code:
+            path: "./sdk/operators"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./sdk/operators/Dockerfile"
+          config:
+            description: "Routes to modulo if product > 50, else to divide"
+            expression_language: CEL
+            docker_image: "droq/operator-condition:v1"
+
+        # ----------------------------------------
+        # TRUE BRANCH: MODULO
+        # ----------------------------------------
+        - name: agent_modulo
+          type: compute
+          did: did:droq:agent:modulo-v1
+          inputs:
+            - streams.droq.droq_stream_workflow.local.private.agent.multiply.out
+          operation: modulo
+          output: streams.droq.droq_stream_workflow.local.public.agent.modulo.out
+          source_code:
+            path: "./agents/mod"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./agents/mod/Dockerfile"
+          config:
+            description: "Applies modulo 10 operation"
+            docker_image: "droq/agent-modulo:v1"
+            parameters:
+              divisor: 10
+
+        # ----------------------------------------
+        # FALSE BRANCH: DIVIDE
+        # ----------------------------------------
+        - name: agent_divide
+          type: compute
+          did: did:droq:agent:divide-v1
+          inputs:
+            - streams.droq.droq_stream_workflow.local.private.agent.multiply.out
+          operation: divide
+          output: streams.droq.droq_stream_workflow.local.private.agent.divide.out
+          source_code:
+            path: "./agents/div"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./agents/div/Dockerfile"
+          config:
+            description: "Divides by 2"
+            docker_image: "droq/agent-divide:v1"
+            parameters:
+              divisor: 2
+
+        # ----------------------------------------
+        # MERGE (FAN-IN)
+        # ----------------------------------------
+        - name: merge_agent_outputs
+          type: merge
+          did: did:droq:operator:merge-v1
+          inputs:
+            - streams.droq.droq_stream_workflow.local.public.agent.modulo.out
+            - streams.droq.droq_stream_workflow.local.private.agent.divide.out
+            - streams.droq.droq_stream_workflow.remote.public.source.random-gen-4.out
+          output: streams.droq.droq_stream_workflow.local.public.agent.merge.out
+          strategy: wait_all
+          source_code:
+            path: "./sdk/operators"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./sdk/operators/Dockerfile"
+          config:
+            description: "Combines outputs from modulo, divide, and remote source4"
+            docker_image: "droq/agent-merge:v1"
+            merge_strategy: wait_all
+            timeout_ms: 5000
+            combine_method: object
+
+        # ----------------------------------------
+        # SPLIT (FAN-OUT)
+        # ----------------------------------------
+        - name: split_to_sinks
+          type: split
+          did: did:droq:operator:split-v1
+          input: streams.droq.droq_stream_workflow.local.public.agent.merge.out
+          source_code:
+            path: "./sdk/operators"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./sdk/operators/Dockerfile"
+          config:
+            description: "Routes merged data to multiple sinks based on conditions"
+            docker_image: "droq/agent-split:v1"
+            broadcast_mode: true
+          rules:
+            - condition: "merged.modulo_value != null || merged.divide_value > 5"
+              target: streams.droq.droq_stream_workflow.local.public.sink.console-logger.in
+              description: "Log all modulo results or large divide results"
+              
+            - condition: "merged.source4_value > 500"
+              target: streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in
+              description: "Store high-value signals in remote database"
+              
+            - condition: "true"
+              target: streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in
+              description: "Send all data to metrics collector"
+
+        # ----------------------------------------
+        # SINK NODES
+        # ----------------------------------------
+        - name: sink_console
+          type: stream-sink
+          did: did:droq:sink:console-logger-v1
+          inputs:
+            - streams.droq.droq_stream_workflow.local.public.sink.console-logger.in
+          source_code:
+            path: "./agents/sink"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./agents/sink/Dockerfile"
+          config:
+            description: "Logs messages to console"
+            docker_image: "droq/sink-console:v1"
+            output_format: json
+            log_level: info
+
+        - name: sink_database
+          type: stream-sink
+          did: did:droq:sink:database-writer-v1
+          inputs:
+            - streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in
+          source_code:
+            path: "./agents/sink"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./agents/sink/Dockerfile"
+          config:
+            description: "Writes to remote PostgreSQL database"
+            docker_image: "droq/sink-database:v1"
+
+        - name: sink_metrics
+          type: stream-sink
+          did: did:droq:sink:metrics-collector-v1
+          inputs:
+            - streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in
+          source_code:
+            path: "./agents/sink"
+            type: "local"
+            docker:
+              type: "file"
+              dockerfile: "./agents/sink/Dockerfile"
+          config:
+            description: "Collects metrics for monitoring"
+            docker_image: "droq/sink-metrics:v1"
+            output_format: prometheus
