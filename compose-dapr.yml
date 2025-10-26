@@ -1,0 +1,151 @@
+version: '3.8'
+
+services:
+  # NATS JetStream
+  nats:
+    image: nats:2.10-alpine
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    networks:
+      - droq-network
+
+  # Dapr Placement Service (for actor placement)
+  dapr-placement:
+    image: daprio/dapr:latest
+    command: ["./placement", "-port", "50006"]
+    ports:
+      - "50006:50006"
+    networks:
+      - droq-network
+
+  # Source Agent with Dapr Sidecar
+  source-agent:
+    build:
+      context: agents/source
+      dockerfile: Dockerfile
+    environment:
+      - DAPR_APP_ID=source-agent
+      - DAPR_APP_PORT=3001
+      - DAPR_HTTP_PORT=3501
+      - DAPR_GRPC_PORT=50001
+    ports:
+      - "3001:3001"
+      - "3501:3501"
+      - "50001:50001"
+    depends_on:
+      - nats
+      - dapr-placement
+    networks:
+      - droq-network
+    command: ["dapr", "run", "--app-id", "source-agent", "--app-port", "3001", "--dapr-http-port", "3501", "--dapr-grpc-port", "50001", "--config", "/app/dapr-config.yaml", "python", "agent.py"]
+
+  # Sum Agent with Dapr Sidecar
+  sum-agent:
+    build:
+      context: agents/sum
+      dockerfile: Dockerfile
+    environment:
+      - DAPR_APP_ID=sum-agent
+      - DAPR_APP_PORT=3002
+      - DAPR_HTTP_PORT=3502
+      - DAPR_GRPC_PORT=50002
+    ports:
+      - "3002:3002"
+      - "3502:3502"
+      - "50002:50002"
+    depends_on:
+      - nats
+      - dapr-placement
+    networks:
+      - droq-network
+    command: ["dapr", "run", "--app-id", "sum-agent", "--app-port", "3002", "--dapr-http-port", "3502", "--dapr-grpc-port", "50002", "--config", "/app/dapr-config.yaml", "python", "agent.py"]
+
+  # Mul Agent with Dapr Sidecar
+  mul-agent:
+    build:
+      context: agents/mul
+      dockerfile: Dockerfile
+    environment:
+      - DAPR_APP_ID=mul-agent
+      - DAPR_APP_PORT=3003
+      - DAPR_HTTP_PORT=3503
+      - DAPR_GRPC_PORT=50003
+    ports:
+      - "3003:3003"
+      - "3503:3503"
+      - "50003:50003"
+    depends_on:
+      - nats
+      - dapr-placement
+    networks:
+      - droq-network
+    command: ["dapr", "run", "--app-id", "mul-agent", "--app-port", "3003", "--dapr-http-port", "3503", "--dapr-grpc-port", "50003", "--config", "/app/dapr-config.yaml", "python", "agent.py"]
+
+  # Mod Agent with Dapr Sidecar
+  mod-agent:
+    build:
+      context: agents/mod
+      dockerfile: Dockerfile
+    environment:
+      - DAPR_APP_ID=mod-agent
+      - DAPR_APP_PORT=3004
+      - DAPR_HTTP_PORT=3504
+      - DAPR_GRPC_PORT=50004
+    ports:
+      - "3004:3004"
+      - "3504:3504"
+      - "50004:50004"
+    depends_on:
+      - nats
+      - dapr-placement
+    networks:
+      - droq-network
+    command: ["dapr", "run", "--app-id", "mod-agent", "--app-port", "3004", "--dapr-http-port", "3504", "--dapr-grpc-port", "50004", "--config", "/app/dapr-config.yaml", "python", "agent.py"]
+
+  # Div Agent with Dapr Sidecar
+  div-agent:
+    build:
+      context: agents/div
+      dockerfile: Dockerfile
+    environment:
+      - DAPR_APP_ID=div-agent
+      - DAPR_APP_PORT=3005
+      - DAPR_HTTP_PORT=3505
+      - DAPR_GRPC_PORT=50005
+    ports:
+      - "3005:3005"
+      - "3505:3505"
+      - "50005:50005"
+    depends_on:
+      - nats
+      - dapr-placement
+    networks:
+      - droq-network
+    command: ["dapr", "run", "--app-id", "div-agent", "--app-port", "3005", "--dapr-http-port", "3505", "--dapr-grpc-port", "50005", "--config", "/app/dapr-config.yaml", "python", "agent.py"]
+
+  # Sink Agent with Dapr Sidecar
+  sink-agent:
+    build:
+      context: agents/sink
+      dockerfile: Dockerfile
+    environment:
+      - DAPR_APP_ID=sink-agent
+      - DAPR_APP_PORT=3006
+      - DAPR_HTTP_PORT=3506
+      - DAPR_GRPC_PORT=50006
+    ports:
+      - "3006:3006"
+      - "3506:3506"
+      - "50006:50006"
+    depends_on:
+      - nats
+      - dapr-placement
+    networks:
+      - droq-network
+    command: ["dapr", "run", "--app-id", "sink-agent", "--app-port", "3006", "--dapr-http-port", "3506", "--dapr-grpc-port", "50006", "--config", "/app/dapr-config.yaml", "python", "agent.py"]
+
+networks:
+  droq-network:
+    driver: bridge

@@ -1,0 +1,41 @@
+{
+  "did": "did:droq:operator:split-v1",
+  "publicKey": "Y/PBy68l1KGWM+h4gQ/tyAQATkAJGSihkV8Vy/d56CQ=",
+  "privateKey": "cCIZAhNWQqp8/HtpqQToqr7PGOWzKGK9xQ06TBPYeLA=",
+  "streams": {
+    "subscribe": [
+      "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+    ],
+    "publish": [
+      "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in",
+      "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in",
+      "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+    ]
+  },
+  "permissions": {
+    "read": [
+      "streams.droq.droq_stream_workflow.local.public.agent.merge.out"
+    ],
+    "write": [
+      "streams.droq.droq_stream_workflow.local.public.sink.console-logger.in",
+      "streams.droq.droq_stream_workflow.remote.private.sink.database-writer.in",
+      "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+    ]
+  },
+  "dependencies": {
+    "external": []
+  },
+  "config": {
+    "description": "Routes merged data to multiple sinks based on conditions",
+    "docker_image": "droq/agent-split:v1",
+    "broadcast_mode": true
+  },
+  "source_code": {
+    "path": "./sdk/operators",
+    "type": "local",
+    "docker": {
+      "type": "file",
+      "dockerfile": "./sdk/operators/Dockerfile"
+    }
+  }
+}

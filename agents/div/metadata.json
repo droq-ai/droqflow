@@ -1,0 +1,39 @@
+{
+  "did": "did:droq:agent:divide-v1",
+  "publicKey": "ferD4V9iMgetMv9u8lw/ceJp4anHD41JKOyZ0DEZz3g=",
+  "privateKey": "GfdYFPC+Hyk7DRS0fe9ZNSLhHu4ad7Q85cIduX1MF7g=",
+  "streams": {
+    "subscribe": [
+      "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+    ],
+    "publish": [
+      "streams.droq.droq_stream_workflow.local.private.agent.divide.out"
+    ]
+  },
+  "permissions": {
+    "read": [
+      "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+    ],
+    "write": [
+      "streams.droq.droq_stream_workflow.local.private.agent.divide.out"
+    ]
+  },
+  "dependencies": {
+    "external": []
+  },
+  "config": {
+    "description": "Divides by 2",
+    "docker_image": "droq/agent-divide:v1",
+    "parameters": {
+      "divisor": 2
+    }
+  },
+  "source_code": {
+    "path": "./agents/div",
+    "type": "local",
+    "docker": {
+      "type": "file",
+      "dockerfile": "./agents/div/Dockerfile"
+    }
+  }
+}

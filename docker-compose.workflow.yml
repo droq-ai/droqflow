@@ -1,0 +1,467 @@
+version: '3.8'
+
+services:
+  # =============================================================================
+  # SHARED INFRASTRUCTURE (NATS + DAPR)
+  # =============================================================================
+  
+  # NATS JetStream - Shared across all workflows
+  nats:
+    image: nats:2.10-alpine
+    container_name: droq-nats-server
+    command: ["-js", "-sd", "/data"]
+    ports:
+      - "4222:4222"  # NATS client port
+      - "8222:8222"  # NATS monitoring port
+    volumes:
+      - nats-data:/data
+      - ./nats.conf:/etc/nats/nats.conf:ro
+    networks:
+      - droq-network
+
+  # Dapr Placement Service - Service discovery and placement
+  dapr-placement:
+    image: daprio/dapr:1.13.0
+    container_name: droq-dapr-placement
+    command: ["./placement", "-port", "50006", "-log-level", "info"]
+    ports:
+      - "50006:50006"
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+
+  # Dapr Redis - State store and pub/sub
+  dapr-redis:
+    image: redis:7-alpine
+    container_name: droq-dapr-redis
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - droq-network
+    command: redis-server --appendonly yes
+
+  # Dapr Zipkin - Distributed tracing
+  dapr-zipkin:
+    image: openzipkin/zipkin:latest
+    container_name: droq-dapr-zipkin
+    ports:
+      - "9411:9411"
+    networks:
+      - droq-network
+
+  # Dapr Scheduler - Workflow scheduling (simplified)
+  dapr-scheduler:
+    image: alpine:latest
+    container_name: droq-dapr-scheduler
+    command: ["sleep", "infinity"]
+    ports:
+      - "50007:50007"
+    networks:
+      - droq-network
+    depends_on:
+      - dapr-placement
+      - dapr-redis
+
+  # =============================================================================
+  # WORKFLOW ORCHESTRATION
+  # =============================================================================
+  
+  # Workflow Orchestrator - Manages the entire workflow
+  workflow-orchestrator:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.workflow-orchestrator
+    container_name: droq-workflow-orchestrator
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_HTTP_PORT=3500
+      - DAPR_GRPC_PORT=50000
+    ports:
+      - "3500:3500"
+      - "50000:50000"
+    volumes:
+      - ./flow.yml:/app/flow.yml:ro
+      - ./sdk:/app/sdk:ro
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - dapr-redis
+      - dapr-zipkin
+      - dapr-scheduler
+    command: ["python", "workflow_orchestrator.py"]
+
+  # =============================================================================
+  # SOURCE AGENTS (Data Generators)
+  # =============================================================================
+  
+  source1:
+    build:
+      context: .
+      dockerfile: agents/source/Dockerfile
+    container_name: droq-source1
+    volumes:
+      - ./agents/source/metadata-source1.json:/app/metadata-source1.json:ro
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-source1
+      - DAPR_APP_PORT=3001
+      - DAPR_HTTP_PORT=3501
+      - DAPR_GRPC_PORT=50001
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+    command: ["python", "agent.py"]
+
+  source2:
+    build:
+      context: .
+      dockerfile: agents/source/Dockerfile
+    container_name: droq-source2
+    volumes:
+      - ./agents/source/metadata-source2.json:/app/metadata-source2.json:ro
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-source2
+      - DAPR_APP_PORT=3002
+      - DAPR_HTTP_PORT=3502
+      - DAPR_GRPC_PORT=50002
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+    command: ["python", "agent.py"]
+
+  source3:
+    build:
+      context: .
+      dockerfile: agents/source/Dockerfile
+    container_name: droq-source3
+    volumes:
+      - ./agents/source/metadata-source3.json:/app/metadata-source3.json:ro
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-source3
+      - DAPR_APP_PORT=3003
+      - DAPR_HTTP_PORT=3503
+      - DAPR_GRPC_PORT=50003
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+    command: ["python", "agent.py"]
+
+  source4:
+    build:
+      context: .
+      dockerfile: agents/source/Dockerfile
+    container_name: droq-source4
+    volumes:
+      - ./agents/source/metadata-source4.json:/app/metadata-source4.json:ro
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-source4
+      - DAPR_APP_PORT=3004
+      - DAPR_HTTP_PORT=3504
+      - DAPR_GRPC_PORT=50004
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+    command: ["python", "agent.py"]
+
+  # =============================================================================
+  # COMPUTE AGENTS (Data Processors)
+  # =============================================================================
+  
+  agent_sum:
+    build:
+      context: .
+      dockerfile: agents/sum/Dockerfile
+    container_name: droq-agent_sum
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-agent_sum
+      - DAPR_APP_PORT=3005
+      - DAPR_HTTP_PORT=3505
+      - DAPR_GRPC_PORT=50005
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - source1
+      - source2
+    command: ["python", "agent.py"]
+
+  agent_multiply:
+    build:
+      context: .
+      dockerfile: agents/mul/Dockerfile
+    container_name: droq-agent_multiply
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-agent_multiply
+      - DAPR_APP_PORT=3006
+      - DAPR_HTTP_PORT=3506
+      - DAPR_GRPC_PORT=50006
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - agent_sum
+      - source3
+    command: ["python", "agent.py"]
+
+  agent_modulo:
+    build:
+      context: .
+      dockerfile: agents/mod/Dockerfile
+    container_name: droq-agent_modulo
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-agent_modulo
+      - DAPR_APP_PORT=3007
+      - DAPR_HTTP_PORT=3507
+      - DAPR_GRPC_PORT=50007
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - agent_multiply
+    command: ["python", "agent.py"]
+
+  agent_divide:
+    build:
+      context: .
+      dockerfile: agents/div/Dockerfile
+    container_name: droq-agent_divide
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-agent_divide
+      - DAPR_APP_PORT=3008
+      - DAPR_HTTP_PORT=3508
+      - DAPR_GRPC_PORT=50008
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - agent_multiply
+    command: ["python", "agent.py"]
+
+  # =============================================================================
+  # SINK AGENTS (Data Outputs)
+  # =============================================================================
+  
+  sink_console:
+    build:
+      context: .
+      dockerfile: agents/sink/Dockerfile
+    container_name: droq-sink_console
+    volumes:
+      - ./agents/sink/metadata-console.json:/app/metadata.json:ro
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-sink_console
+      - DAPR_APP_PORT=3009
+      - DAPR_HTTP_PORT=3509
+      - DAPR_GRPC_PORT=50009
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - agent_modulo
+      - agent_divide
+    command: ["python", "agent.py"]
+
+  sink_database:
+    build:
+      context: .
+      dockerfile: agents/sink/Dockerfile
+    container_name: droq-sink_database
+    volumes:
+      - ./agents/sink/metadata-database.json:/app/metadata.json:ro
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-sink_database
+      - DAPR_APP_PORT=3010
+      - DAPR_HTTP_PORT=3510
+      - DAPR_GRPC_PORT=50010
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - agent_modulo
+      - agent_divide
+    command: ["python", "agent.py"]
+
+  sink_metrics:
+    build:
+      context: .
+      dockerfile: agents/sink/Dockerfile
+    container_name: droq-sink_metrics
+    volumes:
+      - ./agents/sink/metadata-metrics.json:/app/metadata.json:ro
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-sink_metrics
+      - DAPR_APP_PORT=3011
+      - DAPR_HTTP_PORT=3511
+      - DAPR_GRPC_PORT=50011
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - agent_modulo
+      - agent_divide
+    command: ["python", "agent.py"]
+
+  # =============================================================================
+  # OPERATOR AGENTS (Workflow Logic)
+  # =============================================================================
+  
+  operator-condition:
+    build:
+      context: .
+      dockerfile: sdk/operators/Dockerfile
+    container_name: droq-operator-condition
+    volumes:
+      - ./sdk/operators/metadata-condition.json:/app/metadata.json:ro
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-operator-condition
+      - DAPR_APP_PORT=3012
+      - DAPR_HTTP_PORT=3512
+      - DAPR_GRPC_PORT=50012
+      - OPERATOR_TYPE=condition
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - agent_multiply
+    command: ["python", "runner.py"]
+
+  operator-merge:
+    build:
+      context: .
+      dockerfile: sdk/operators/Dockerfile
+    container_name: droq-operator-merge
+    volumes:
+      - ./sdk/operators/metadata-merge.json:/app/metadata.json:ro
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-operator-merge
+      - DAPR_APP_PORT=3013
+      - DAPR_HTTP_PORT=3513
+      - DAPR_GRPC_PORT=50013
+      - OPERATOR_TYPE=merge
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - agent_modulo
+      - agent_divide
+      - source4
+    command: ["python", "runner.py"]
+
+  operator-split:
+    build:
+      context: .
+      dockerfile: sdk/operators/Dockerfile
+    container_name: droq-operator-split
+    volumes:
+      - ./sdk/operators/metadata-split.json:/app/metadata.json:ro
+    environment:
+      - NATS_URL=nats://droq-nats-server:4222
+      - DAPR_APP_ID=droq-operator-split
+      - DAPR_APP_PORT=3014
+      - DAPR_HTTP_PORT=3514
+      - DAPR_GRPC_PORT=50014
+      - OPERATOR_TYPE=split
+    networks:
+      - droq-network
+    depends_on:
+      - nats
+      - dapr-placement
+      - operator-merge
+    command: ["python", "runner.py"]
+
+  # =============================================================================
+  # MONITORING & OBSERVABILITY
+  # =============================================================================
+  
+  # Prometheus - Metrics collection
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: droq-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    networks:
+      - droq-network
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--web.enable-lifecycle'
+
+  # Grafana - Dashboards and visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: droq-grafana
+    ports:
+      - "3002:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    networks:
+      - droq-network
+    depends_on:
+      - prometheus
+
+  # Jaeger - Distributed tracing
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: droq-jaeger
+    ports:
+      - "16686:16686"
+      - "14268:14268"
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    networks:
+      - droq-network
+
+networks:
+  droq-network:
+    driver: bridge
+    name: droq-network
+
+volumes:
+  nats-data:
+    name: droq-nats-data
+  redis-data:
+    name: droq-redis-data
+  grafana-data:
+    name: droq-grafana-data

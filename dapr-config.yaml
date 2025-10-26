@@ -1,0 +1,17 @@
+components:
+- metadata:
+  - name: natsURL
+    value: nats://localhost:4222
+  - name: jetstream
+    value: 'true'
+  name: nats-pubsub
+  type: pubsub.nats
+  version: v1
+- metadata:
+  - name: natsURL
+    value: nats://localhost:4222
+  - name: jetstream
+    value: 'true'
+  name: nats-binding
+  type: bindings.nats
+  version: v1

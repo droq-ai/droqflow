@@ -1,0 +1,38 @@
+{
+  "did": "did:droq:agent:sum-v1",
+  "publicKey": "G0p7y/et/golKHbAEorwwiF166ANOvWTUSKtUy2lyVo=",
+  "privateKey": "FKG5MHnH7YtslcAYADogZr20D39/QjkT9/8N5rDhH8U=",
+  "streams": {
+    "subscribe": [
+      "streams.droq.droq_stream_workflow.local.public.source.random-gen-1.out",
+      "streams.droq.droq_stream_workflow.local.public.source.random-gen-2.out"
+    ],
+    "publish": [
+      "streams.droq.droq_stream_workflow.local.public.agent.sum.out"
+    ]
+  },
+  "permissions": {
+    "read": [
+      "streams.droq.droq_stream_workflow.local.public.source.random-gen-1.out",
+      "streams.droq.droq_stream_workflow.local.public.source.random-gen-2.out"
+    ],
+    "write": [
+      "streams.droq.droq_stream_workflow.local.public.agent.sum.out"
+    ]
+  },
+  "dependencies": {
+    "external": []
+  },
+  "config": {
+    "description": "Sums values from two input streams",
+    "docker_image": "droq/agent-sum:v1"
+  },
+  "source_code": {
+    "path": "./agents/sum",
+    "type": "local",
+    "docker": {
+      "type": "file",
+      "dockerfile": "./agents/sum/Dockerfile"
+    }
+  }
+}

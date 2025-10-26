@@ -1,0 +1,39 @@
+{
+  "did": "did:droq:agent:modulo-v1",
+  "publicKey": "+2Ei9ozefN5hmO9TwjgdOrsx3vierEE7pEyea4Bzk0E=",
+  "privateKey": "GI2Bnujlssy1az2ftBcLhA+OU0qZ3cIg8oFDUda4AWI=",
+  "streams": {
+    "subscribe": [
+      "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+    ],
+    "publish": [
+      "streams.droq.droq_stream_workflow.local.public.agent.modulo.out"
+    ]
+  },
+  "permissions": {
+    "read": [
+      "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+    ],
+    "write": [
+      "streams.droq.droq_stream_workflow.local.public.agent.modulo.out"
+    ]
+  },
+  "dependencies": {
+    "external": []
+  },
+  "config": {
+    "description": "Applies modulo 10 operation",
+    "docker_image": "droq/agent-modulo:v1",
+    "parameters": {
+      "divisor": 10
+    }
+  },
+  "source_code": {
+    "path": "./agents/mod",
+    "type": "local",
+    "docker": {
+      "type": "file",
+      "dockerfile": "./agents/mod/Dockerfile"
+    }
+  }
+}

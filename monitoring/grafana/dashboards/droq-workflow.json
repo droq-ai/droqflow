@@ -1,0 +1,81 @@
+{
+  "dashboard": {
+    "id": null,
+    "title": "Droq Workflow Monitoring",
+    "tags": ["droq", "workflow", "dapr"],
+    "style": "dark",
+    "timezone": "browser",
+    "panels": [
+      {
+        "id": 1,
+        "title": "Workflow Execution Status",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "up{job=\"workflow-orchestrator\"}",
+            "legendFormat": "Orchestrator Status"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "thresholds"
+            },
+            "thresholds": {
+              "steps": [
+                {"color": "red", "value": 0},
+                {"color": "green", "value": 1}
+              ]
+            }
+          }
+        },
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0}
+      },
+      {
+        "id": 2,
+        "title": "Agent Health Status",
+        "type": "table",
+        "targets": [
+          {
+            "expr": "up{job=\"dapr\"}",
+            "legendFormat": "{{instance}}"
+          }
+        ],
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0}
+      },
+      {
+        "id": 3,
+        "title": "NATS JetStream Metrics",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "nats_jetstream_stream_messages_total",
+            "legendFormat": "Messages Total"
+          },
+          {
+            "expr": "nats_jetstream_stream_bytes_total",
+            "legendFormat": "Bytes Total"
+          }
+        ],
+        "gridPos": {"h": 8, "w": 24, "x": 0, "y": 8}
+      },
+      {
+        "id": 4,
+        "title": "Dapr Component Health",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "dapr_component_health",
+            "legendFormat": "{{component}}"
+          }
+        ],
+        "gridPos": {"h": 8, "w": 24, "x": 0, "y": 16}
+      }
+    ],
+    "time": {
+      "from": "now-1h",
+      "to": "now"
+    },
+    "refresh": "5s"
+  }
+}

@@ -1,0 +1,141 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    gcc \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy requirements and install Python dependencies
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy SDK and workflow files
+COPY sdk ./sdk
+COPY flow.yml .
+COPY example.py .
+
+# Create workflow orchestrator script
+RUN cat > workflow_orchestrator.py << 'EOF'
+#!/usr/bin/env python3
+"""
+Droq Workflow Orchestrator
+Transforms flow.yml into Dapr-based infrastructure orchestration
+"""
+
+import asyncio
+import logging
+import sys
+from pathlib import Path
+
+# Add SDK to path
+sys.path.insert(0, '/app/sdk')
+
+from sdk.engine import WorkflowEngine
+from sdk.workflow import RealDroqWorkflowOrchestrator
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+
+logger = logging.getLogger("workflow-orchestrator")
+
+async def main():
+    """Main workflow orchestration"""
+    try:
+        logger.info("🚀 Starting Droq Workflow Orchestrator")
+        
+        # Load and validate workflow
+        engine = WorkflowEngine("flow.yml")
+        workflow_data = engine.load_workflow()
+        engine.validate_workflow()
+        
+        logger.info(f"✅ Loaded workflow: {workflow_data['workflow']['name']} v{workflow_data['workflow']['version']}")
+        
+        # Create NATS streams for the workflow
+        logger.info("🌊 Creating NATS streams for workflow...")
+        
+        # Connect to NATS
+        from sdk.nats_client import NATSClient
+        nats_client = NATSClient("nats://droq-nats-server:4222", "droq.droq_stream_workflow")
+        
+        try:
+            await nats_client.connect("workflow-orchestrator")
+            logger.info("✅ Connected to NATS")
+            
+            
+            # Create the main workflow stream
+            try:
+                await nats_client._create_workflow_stream()
+                logger.info("✅ Created main workflow stream")
+            except Exception as e:
+                logger.warning(f"⚠️ Main workflow stream may already exist: {e}")
+            
+            # Create individual agent streams dynamically from workflow configuration
+            logger.info("🌊 Creating individual agent streams from workflow configuration...")
+            
+            # Get workflow data and extract streams dynamically
+            workflow_data = engine.workflow_data
+            nodes = workflow_data['workflow']['nodes']
+            
+            # Collect all unique streams from workflow nodes
+            all_streams = set()
+            for node in nodes:
+                if 'output' in node:
+                    all_streams.add(node['output'])
+                if 'outputs' in node:
+                    all_streams.update(node['outputs'])
+                if 'inputs' in node:
+                    all_streams.update(node['inputs'])
+                if 'input' in node:
+                    all_streams.add(node['input'])
+            
+            # Create streams for each unique stream found in workflow
+            for stream in all_streams:
+                try:
+                    # Convert stream name to valid NATS stream name
+                    stream_name = stream.replace('.', '_').replace(':', '_').upper()
+                    await nats_client._create_agent_stream(stream_name, stream)
+                    logger.info(f"✅ Created stream: {stream} (name: {stream_name})")
+                except Exception as e:
+                    logger.warning(f"⚠️ Stream {stream} may already exist: {e}")
+            
+            logger.info("✅ All streams created successfully")
+            
+        except Exception as e:
+            logger.error(f"❌ Failed to create streams: {e}")
+            logger.info("⚠️ Continuing without stream creation...")
+        logger.info("✅ Workflow orchestrator started successfully")
+        logger.info("📋 Workflow configuration loaded and validated")
+        logger.info("🔄 Ready to orchestrate workflow execution")
+        
+        # Keep running
+        while True:
+            await asyncio.sleep(1)
+            
+    except KeyboardInterrupt:
+        logger.info("🛑 Workflow orchestrator stopped by user")
+    except Exception as e:
+        logger.error(f"❌ Workflow orchestrator failed: {e}")
+        sys.exit(1)
+
+if __name__ == "__main__":
+    asyncio.run(main())
+EOF
+
+# Make script executable
+RUN chmod +x workflow_orchestrator.py
+
+# Create non-root user
+RUN useradd -m -u 1000 orchestrator && chown -R orchestrator:orchestrator /app
+USER orchestrator
+
+# Expose ports
+EXPOSE 3500 50000
+
+# Start the orchestrator
+CMD ["python", "workflow_orchestrator.py"]

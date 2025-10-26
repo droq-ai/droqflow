@@ -1,0 +1,36 @@
+{
+  "did": "did:droq:operator:condition-v1",
+  "publicKey": "Y/PBy68l1KGWM+h4gQ/tyAQATkAJGSihkV8Vy/d56CQ=",
+  "privateKey": "cCIZAhNWQqp8/HtpqQToqr7PGOWzKGK9xQ06TBPYeLA=",
+  "streams": {
+    "subscribe": [
+      "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+    ],
+    "publish": []
+  },
+  "permissions": {
+    "read": [
+      "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+    ],
+    "write": []
+  },
+  "dependencies": {
+    "external": []
+  },
+  "config": {
+    "description": "Routes to modulo if product > 50, else to divide",
+    "expression": "value > 50.0",
+    "expression_language": "CEL",
+    "true_target": "agent_modulo",
+    "false_target": "agent_divide",
+    "docker_image": "droq/operator-condition:v1"
+  },
+  "source_code": {
+    "path": "./sdk/operators",
+    "type": "local",
+    "docker": {
+      "type": "file",
+      "dockerfile": "./sdk/operators/Dockerfile"
+    }
+  }
+}

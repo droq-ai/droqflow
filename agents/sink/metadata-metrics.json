@@ -1,0 +1,33 @@
+{
+  "did": "did:droq:sink:metrics-collector-v1",
+  "publicKey": "HcQQkhe9uM1QtPxuk4hL+Tvg5a9cQgpxa7KKRY7YCyc=",
+  "privateKey": "3RokpK+5vZqyIIMo+G4Ht5Jb0Ekt2yzqzgkgczDgk5k=",
+  "streams": {
+    "subscribe": [
+      "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+    ],
+    "publish": []
+  },
+  "permissions": {
+    "read": [
+      "streams.droq.droq_stream_workflow.local.public.sink.metrics-collector.in"
+    ],
+    "write": []
+  },
+  "dependencies": {
+    "external": []
+  },
+  "config": {
+    "description": "Collects metrics for monitoring",
+    "docker_image": "droq/sink-metrics:v1",
+    "output_format": "prometheus"
+  },
+  "source_code": {
+    "path": "./agents/sink",
+    "type": "local",
+    "docker": {
+      "type": "file",
+      "dockerfile": "./agents/sink/Dockerfile"
+    }
+  }
+}

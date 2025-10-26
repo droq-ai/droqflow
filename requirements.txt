@@ -1,0 +1,24 @@
+# Droq Flow Requirements
+# Core dependencies for stream bus and encrypted communication
+
+# NATS JetStream client
+nats-py>=2.11.0
+
+# Encryption and security
+PyNaCl>=1.6.0
+
+# YAML parsing
+PyYAML>=6.0.0
+
+# Async support
+asyncio-mqtt>=0.16.0
+
+# JSON handling
+orjson>=3.9.0
+
+# Logging and monitoring
+structlog>=23.0.0
+
+# Development and testing
+pytest>=7.4.0
+pytest-asyncio>=0.21.0

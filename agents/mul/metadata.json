@@ -1,0 +1,39 @@
+{
+  "did": "did:droq:agent:multiply-v1",
+  "publicKey": "8IF0KpibOKHERjT9GP1IiUqAv9sCN08tJCEcD2Uaa34=",
+  "privateKey": "X/gexa1xks8hMqhybrt0uSVlPuXbG4Tv2mmtTDY6VNE=",
+  "streams": {
+    "subscribe": [
+      "streams.droq.droq_stream_workflow.local.public.agent.sum.out",
+      "streams.droq.droq_stream_workflow.local.private.source.random-gen-3.out"
+    ],
+    "publish": [
+      "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+    ]
+  },
+  "permissions": {
+    "read": [
+      "streams.droq.droq_stream_workflow.local.public.agent.sum.out",
+      "streams.droq.droq_stream_workflow.local.private.source.random-gen-3.out"
+    ],
+    "write": [
+      "streams.droq.droq_stream_workflow.local.private.agent.multiply.out"
+    ]
+  },
+  "dependencies": {
+    "external": []
+  },
+  "config": {
+    "description": "Multiplies sum result with source3",
+    "docker_image": "droq/agent-multiply:v1",
+    "encryption": true
+  },
+  "source_code": {
+    "path": "./agents/mul",
+    "type": "local",
+    "docker": {
+      "type": "file",
+      "dockerfile": "./agents/mul/Dockerfile"
+    }
+  }
+}

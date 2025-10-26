@@ -1,0 +1,38 @@
+{
+  "did": "did:droq:source:random-gen-4-v1",
+  "publicKey": "Y/PBy68l1KGWM+h4gQ/tyAQATkAJGSihkV8Vy/d56CQ=",
+  "privateKey": "cCIZAhNWQqp8/HtpqQToqr7PGOWzKGK9xQ06TBPYeLA=",
+  "streams": {
+    "subscribe": [],
+    "publish": [
+      "streams.droq.remote.public.source.random-gen-4.out"
+    ]
+  },
+  "permissions": {
+    "read": [],
+    "write": [
+      "streams.droq.remote.public.source.random-gen-4.out"
+    ]
+  },
+  "dependencies": {
+    "external": []
+  },
+  "config": {
+    "generator": "random_integer",
+    "range": [
+      100,
+      1000
+    ],
+    "interval_ms": 3000,
+    "locality": "remote",
+    "remote_endpoint": "nats://remote-cluster.droq.io:4222"
+  },
+  "source_code": {
+    "path": "./agents/source",
+    "type": "local",
+    "docker": {
+      "type": "file",
+      "dockerfile": "./agents/source/Dockerfile"
+    }
+  }
+}
