@@ -1,0 +1,27 @@
+workflow:
+  name: simple_workflow
+  version: "1.0.0"
+  description: "Simple 2-node workflow example"
+  
+  nodes:
+    - id: source-1
+      name: source-1
+      did: "did:droq:source:source-1-v1"
+      type: source
+      operation: random
+      outputs: [streams.simple.source-1.out]
+      
+    - id: sink-1
+      name: sink-1
+      did: "did:droq:sink:sink-1-v1"
+      type: sink
+      operation: console
+      inputs: [streams.simple.source-1.out]
+      
+  streams:
+    sources:
+      - streams.simple.source-1.out
+    sinks:
+      - streams.simple.sink-1.in
+
+permissions: []

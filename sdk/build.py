@@ -344,6 +344,9 @@ class DroqWorkflowBuilder:
         # Generate namespace
         self._generate_namespace(k8s_dir)
         
+        # Generate Dapr config first (for mTLS)
+        self._generate_dapr_config(k8s_dir)
+        
         # Generate infrastructure manifests
         self._generate_infrastructure(k8s_dir)
         
@@ -1038,6 +1041,26 @@ monitor_port: 8222
         
         with open(k8s_dir / "nats-config.yaml", 'w') as f:
             yaml.dump(nats_config, f, default_flow_style=False)
+    
+    def _generate_dapr_config(self, k8s_dir: Path):
+        """Generate Dapr Configuration to disable mTLS"""
+        dapr_config = {
+            "apiVersion": "dapr.io/v1alpha1",
+            "kind": "Configuration",
+            "metadata": {
+                "name": "dapr-config",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "accessControl": {
+                    "defaultAction": "allow",
+                    "trustDomain": "public"
+                }
+            }
+        }
+        
+        with open(k8s_dir / "dapr-config.yaml", 'w') as f:
+            yaml.dump(dapr_config, f, default_flow_style=False)
     
     def _generate_metadata_configmaps(self, k8s_dir: Path):
         """Generate ConfigMaps for all agent metadata"""
@@ -1741,42 +1764,22 @@ case "$1" in
         # Create namespace first
         kubectl create namespace droq-workflow
         # Apply infrastructure first
-        kubectl apply -f ../k8s/nats-config.yaml
-        kubectl apply -f ../k8s/infrastructure.yaml
-        kubectl apply -f ../k8s/dapr-components.yaml
-        kubectl apply -f ../k8s/metadata-configmaps.yaml
-        kubectl apply -f ../k8s/compute-agents.yaml
-        # Initialize streams after infrastructure is ready
-        sleep 10
-        kubectl run stream-init --image=python:3.11-slim --restart=Never -n droq-workflow -- python3 -c "
-import asyncio
-import nats
-
-async def main():
-    try:
-        nc = await nats.connect('nats://droq-nats-server:4222')
-        js = nc.jetstream()
-        
-        await js.add_stream(
-            name='WORKFLOW_droq_stream_workflow',
-            subjects=['streams.droq.droq_stream_workflow.local.public.*'],
-            retention='workqueue',
-            storage='memory',
-            replicas=1,
-            max_age=3600,
-            max_msgs=10000,
-            max_bytes=1024*1024,
-            discard='old'
-        )
-        print('✅ Stream created successfully')
-    except Exception as e:
-        print(f'Stream already exists or error: {{e}}')
-    finally:
-        await nc.close()
-
-asyncio.run(main())
-"
+        K8S_DIR="../k8s"
+        kubectl apply -f $K8S_DIR/dapr-config.yaml
+        kubectl apply -f $K8S_DIR/nats-config.yaml
+        kubectl apply -f $K8S_DIR/infrastructure.yaml
+        kubectl apply -f $K8S_DIR/dapr-components.yaml
+        kubectl apply -f $K8S_DIR/metadata-configmaps.yaml
+        kubectl apply -f $K8S_DIR/source-agents.yaml
+        kubectl apply -f $K8S_DIR/compute-agents.yaml
+        kubectl apply -f $K8S_DIR/operator-agents.yaml
+        kubectl apply -f $K8S_DIR/sink-agents.yaml
         echo "✅ Workflow started!"
+        echo ""
+        echo "🌐 To access services:"
+        echo "   - Grafana: kubectl port-forward -n $NAMESPACE svc/grafana 30140:3000"
+        echo "   - Dapr Dashboard: kubectl port-forward -n $NAMESPACE svc/dapr-dashboard 8080:8080"
+        echo ""
         ;;
     "stop")
         echo "🛑 Stopping {self.workflow_config.name} workflow..."
