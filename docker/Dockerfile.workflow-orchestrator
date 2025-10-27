@@ -60,7 +60,7 @@ async def main():
         logger.info("🌊 Creating NATS streams for workflow...")
         
         # Connect to NATS
-        from sdk.nats_client import NATSClient
+        from sdk.stream import NATSClient
         nats_client = NATSClient("nats://droq-nats-server:4222", "droq.droq_stream_workflow")
         
         try:

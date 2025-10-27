@@ -26,7 +26,7 @@ except ImportError:
     StreamSecurityManager = None
 
 try:
-    from .nats_client import NATSClient
+    from .stream import NATSClient
     NATS_AVAILABLE = True
 except ImportError:
     NATS_AVAILABLE = False
@@ -291,14 +291,14 @@ class AgentSDK:
         else:
             self.logger.warning(f"Agent {self.get_did()} denied read access to {stream_name}")
     
-    async def connect_to_nats(self, server_url: str = "nats://localhost:4222", workflow_namespace: str = None):
+    async def connect_to_nats(self, server_url: str = "nats://localhost:4222", workflow_namespace: str = None, flow_yml_path: str = "/app/flow.yml"):
         """Connect to NATS JetStream"""
         if not NATS_AVAILABLE:
             self.logger.warning("NATS not available - install nats-py")
             return False
         
         try:
-            self.nats_client = NATSClient(server_url, workflow_namespace)
+            self.nats_client = NATSClient(server_url, workflow_namespace, flow_yml_path)
             await self.nats_client.connect(self.get_did(), self.get_private_key())
             self.logger.info(f"Connected to NATS for agent {self.get_did()}")
             return True

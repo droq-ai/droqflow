@@ -18,7 +18,7 @@ from pathlib import Path
 try:
     import nats
     from nats.js import JetStreamContext
-    from nats.js.api import StreamConfig, RetentionPolicy
+    from nats.js.api import StreamConfig, RetentionPolicy, DiscardPolicy, StorageType
     NATS_AVAILABLE = True
 except ImportError:
     NATS_AVAILABLE = False
@@ -38,9 +38,10 @@ except ImportError:
 class NATSClient:
     """NATS JetStream client with encryption support"""
     
-    def __init__(self, server_url: str = "nats://localhost:4222", workflow_namespace: str = None):
+    def __init__(self, server_url: str = "nats://localhost:4222", workflow_namespace: str = None, flow_yml_path: str = None):
         self.server_url = server_url
         self.workflow_namespace = workflow_namespace
+        self.flow_yml_path = flow_yml_path
         self.nc = None
         self.js = None
         self.encryption = None
@@ -70,43 +71,129 @@ class NATSClient:
                 self.security_manager = StreamSecurityManager(self.workflow_namespace)
                 self.logger.info(f"Encryption initialized for {agent_did}")
             
-            # Create workflow stream if namespace provided
+            # Create individual agent streams if namespace provided
             if self.workflow_namespace:
-                await self._create_workflow_stream()
+                await self._create_agent_streams()
             
         except Exception as e:
             self.logger.error(f"Failed to connect to NATS: {e}")
             raise
     
-    async def _create_workflow_stream(self):
-        """Create NATS JetStream for workflow namespace"""
+    async def _create_agent_streams(self):
+        """Create individual NATS JetStreams for each agent stream"""
         try:
-            stream_name = f"WORKFLOW_{self.workflow_namespace.replace('.', '_')}"
+            # Read streams from flow.yml instead of hardcoding
+            agent_streams = await self._get_streams_from_flow_yml()
             
-            # Check if stream already exists
-            try:
-                await self.js.stream_info(stream_name)
-                self.logger.info(f"Stream {stream_name} already exists")
-                return
-            except:
-                pass  # Stream doesn't exist, create it
+            for subject in agent_streams:
+                try:
+                    # Convert subject to valid stream name
+                    stream_name = subject.replace('.', '_').replace(':', '_').upper()
+                    
+                    # Check if stream already exists
+                    try:
+                        await self.js.stream_info(stream_name)
+                        self.logger.info(f"Stream {stream_name} already exists")
+                        continue
+                    except:
+                        pass  # Stream doesn't exist, create it
+                    
+                    # Create stream configuration for individual agent stream
+                    stream_config = StreamConfig(
+                        name=stream_name,
+                        subjects=[subject],
+                        retention=RetentionPolicy.INTEREST,
+                        max_age=3600,  # 1 hour
+                        max_msgs=10000,
+                        max_bytes=1024*1024,  # 1MB
+                        storage=StorageType.MEMORY,
+                        discard=DiscardPolicy.OLD
+                    )
+                    
+                    # Create the stream
+                    await self.js.add_stream(stream_config)
+                    self.logger.info(f"Created agent stream {stream_name} for subject {subject}")
+                    
+                except Exception as e:
+                    self.logger.warning(f"Failed to create stream {subject}: {e}")
+                    # Continue with other streams
+                    
+        except Exception as e:
+            self.logger.error(f"Failed to create agent streams: {e}")
+            raise
+    
+    async def _get_streams_from_flow_yml(self):
+        """Read stream definitions from flow.yml"""
+        try:
+            import yaml
+            import os
             
-            # Create stream configuration
-            stream_config = StreamConfig(
-                name=stream_name,
-                subjects=[f"{self.workflow_namespace}.*"],
-                retention=RetentionPolicy.INTEREST,
-                max_age=86400 * 7,  # 7 days
-                storage=nats.js.api.StorageType.FILE
-            )
+            # Use provided flow_yml_path or look for flow.yml in common locations
+            if self.flow_yml_path:
+                flow_yml_path = self.flow_yml_path
+            else:
+                flow_paths = [
+                    "/app/flow.yml",
+                    "./flow.yml", 
+                    "../flow.yml",
+                    "../../flow.yml"
+                ]
+                
+                flow_yml_path = None
+                for path in flow_paths:
+                    if os.path.exists(path):
+                        flow_yml_path = path
+                        break
+                
+                if not flow_yml_path:
+                    raise FileNotFoundError("flow.yml not found. Please provide flow_yml_path parameter or ensure flow.yml exists in /app/flow.yml")
             
-            # Create the stream
-            await self.js.add_stream(stream_config)
-            self.logger.info(f"Created stream {stream_name}")
+            if not os.path.exists(flow_yml_path):
+                raise FileNotFoundError(f"flow.yml not found at specified path: {flow_yml_path}")
+            
+            with open(flow_yml_path, 'r') as f:
+                flow_config = yaml.safe_load(f)
+            
+            streams = []
+            workflow = flow_config.get('workflow', {})
+            nodes = workflow.get('nodes', [])
+            
+            # Extract all input and output streams from nodes
+            for node in nodes:
+                # Add output streams
+                if 'output' in node:
+                    streams.append(node['output'])
+                
+                # Add input streams
+                if 'inputs' in node:
+                    if isinstance(node['inputs'], list):
+                        streams.extend(node['inputs'])
+                    else:
+                        streams.append(node['inputs'])
+            
+            # Also extract streams from the streams section
+            streams_section = workflow.get('streams', {})
+            if streams_section:
+                # Add sources
+                if 'sources' in streams_section:
+                    streams.extend(streams_section['sources'])
+                
+                # Add internal streams
+                if 'internal' in streams_section:
+                    streams.extend(streams_section['internal'])
+                
+                # Add sinks
+                if 'sinks' in streams_section:
+                    streams.extend(streams_section['sinks'])
+            
+            # Remove duplicates and return
+            unique_streams = list(set(streams))
+            self.logger.info(f"Found {len(unique_streams)} streams in flow.yml: {unique_streams}")
+            return unique_streams
             
         except Exception as e:
-            self.logger.error(f"Failed to create workflow stream: {e}")
-            raise
+            self.logger.error(f"Failed to read flow.yml: {e}")
+            raise RuntimeError(f"Cannot proceed without flow.yml configuration: {e}")
     
     async def _create_agent_stream(self, stream_name: str, subject: str):
         """Create NATS JetStream for individual agent"""

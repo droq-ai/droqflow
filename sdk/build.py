@@ -1,0 +1,1870 @@
+#!/usr/bin/env python3
+"""
+Droq Workflow Builder SDK
+
+This module parses flow.yml files and generates all necessary artifacts:
+- Agent metadata files
+- Kubernetes manifests
+- Build scripts
+- Deployment configurations
+
+Usage:
+    python build.py flow.yml
+"""
+
+import yaml
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Dict, List, Any, Optional
+from dataclasses import dataclass, asdict
+import uuid
+import base64
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+
+
+@dataclass
+class AgentConfig:
+    """Configuration for a single agent"""
+    name: str
+    type: str  # source, compute, sink, condition, merge, split
+    did: str
+    inputs: List[str]
+    outputs: List[str]
+    operation: Optional[str] = None
+    source_code: Dict[str, Any] = None
+    config: Dict[str, Any] = None
+    dependencies: Dict[str, Any] = None
+    permissions: Dict[str, Any] = None
+    resources: Dict[str, Any] = None
+
+
+@dataclass
+class WorkflowConfig:
+    """Complete workflow configuration"""
+    name: str
+    version: str
+    description: str
+    namespace: str
+    agents: List[AgentConfig]
+    streams: List[str]
+    permissions: List[Dict[str, Any]]
+    dependencies: Dict[str, Any]
+
+
+class DroqWorkflowBuilder:
+    """Main builder class for Droq workflows"""
+    
+    def __init__(self, flow_file: str):
+        self.flow_file = flow_file
+        self.workflow_config = None
+        self.artifacts_dir = None
+        
+    def load_workflow(self) -> WorkflowConfig:
+        """Load and parse the flow.yml file"""
+        with open(self.flow_file, 'r') as f:
+            flow_data = yaml.safe_load(f)
+        
+        workflow_info = flow_data['workflow']
+        nodes = workflow_info.get('nodes', [])
+        permissions = flow_data.get('permissions', [])
+        streams = workflow_info.get('streams', {})
+        
+        # Extract workflow info
+        workflow_name = workflow_info['name']
+        workflow_version = workflow_info['version']
+        workflow_description = workflow_info['description']
+        
+        # Create namespace from workflow name
+        namespace = "droq-workflow"
+        
+        # Parse agents from nodes
+        agents = []
+        for node in nodes:
+            agent = self._parse_agent_node(node)
+            agents.append(agent)
+        
+        # Extract all streams
+        all_streams = []
+        if 'sources' in streams:
+            all_streams.extend(streams['sources'])
+        if 'internal' in streams:
+            all_streams.extend(streams['internal'])
+        if 'sinks' in streams:
+            all_streams.extend(streams['sinks'])
+        
+        self.workflow_config = WorkflowConfig(
+            name=workflow_name,
+            version=workflow_version,
+            description=workflow_description,
+            namespace=namespace,
+            agents=agents,
+            streams=all_streams,
+            permissions=permissions,
+            dependencies=flow_data.get('dependencies', {})
+        )
+        
+        return self.workflow_config
+    
+    def _sanitize_name(self, name: str) -> str:
+        """Sanitize agent name for Kubernetes compatibility"""
+        return name.replace('_', '-')
+    
+    def _parse_agent_node(self, node: Dict[str, Any]) -> AgentConfig:
+        """Parse a single agent node from flow.yml"""
+        name = node['name']
+        agent_type = node['type']
+        did = node['did']
+        
+        # Extract inputs and outputs based on agent type
+        inputs = []
+        outputs = []
+        
+        if agent_type in ['stream-source']:
+            # Source agents have only outputs
+            outputs = [node['output']]
+        elif agent_type in ['stream-sink']:
+            # Sink agents have only inputs
+            inputs = node.get('inputs', [])
+        elif agent_type in ['compute']:
+            # Compute agents have both inputs and outputs
+            inputs = node.get('inputs', [])
+            outputs = [node['output']]
+        elif agent_type in ['condition']:
+            # Condition operators have inputs but no direct outputs (they route)
+            inputs = [node['input']]
+            outputs = []  # Routes to other agents
+        elif agent_type in ['merge']:
+            # Merge operators have multiple inputs and one output
+            inputs = node.get('inputs', [])
+            outputs = [node['output']]
+        elif agent_type in ['split']:
+            # Split operators have one input and multiple outputs (defined in rules)
+            inputs = [node['input']]
+            outputs = []  # Outputs are defined in rules
+        
+        # Extract operation for compute agents
+        operation = node.get('operation') if agent_type == 'compute' else None
+        
+        # Extract other configurations
+        source_code = node.get('source_code', {})
+        config = node.get('config', {})
+        dependencies = node.get('dependencies', {})
+        
+        # Generate default resources if not specified
+        resources = self._generate_default_resources(agent_type)
+        
+        return AgentConfig(
+            name=name,
+            type=agent_type,
+            did=did,
+            inputs=inputs,
+            outputs=outputs,
+            operation=operation,
+            source_code=source_code,
+            config=config,
+            dependencies=dependencies,
+            resources=resources
+        )
+    
+    def _generate_default_resources(self, agent_type: str) -> Dict[str, Any]:
+        """Generate default resource specifications based on agent type"""
+        if agent_type in ['stream-source']:
+            return {
+                "requests": {"memory": "128Mi", "cpu": "100m"},
+                "limits": {"memory": "256Mi", "cpu": "200m"}
+            }
+        elif agent_type in ['compute']:
+            return {
+                "requests": {"memory": "256Mi", "cpu": "200m"},
+                "limits": {"memory": "512Mi", "cpu": "500m"}
+            }
+        elif agent_type in ['stream-sink']:
+            return {
+                "requests": {"memory": "128Mi", "cpu": "100m"},
+                "limits": {"memory": "256Mi", "cpu": "200m"}
+            }
+        elif agent_type in ['condition', 'merge', 'split']:
+            return {
+                "requests": {"memory": "128Mi", "cpu": "100m"},
+                "limits": {"memory": "256Mi", "cpu": "200m"}
+            }
+        else:
+            return {
+                "requests": {"memory": "128Mi", "cpu": "100m"},
+                "limits": {"memory": "256Mi", "cpu": "200m"}
+            }
+    
+    def generate_artifacts(self, output_dir: str = "artifacts"):
+        """Generate all artifacts for the workflow"""
+        if not self.workflow_config:
+            raise ValueError("Workflow not loaded. Call load_workflow() first.")
+        
+        # Create artifacts directory structure
+        self.artifacts_dir = Path(output_dir) / self.workflow_config.name
+        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Create subdirectories
+        metadata_dir = self.artifacts_dir / "metadata"
+        k8s_dir = self.artifacts_dir / "k8s"
+        scripts_dir = self.artifacts_dir / "scripts"
+        
+        metadata_dir.mkdir(exist_ok=True)
+        k8s_dir.mkdir(exist_ok=True)
+        scripts_dir.mkdir(exist_ok=True)
+        
+        print(f"🎯 Generating artifacts for workflow: {self.workflow_config.name}")
+        print(f"📁 Output directory: {self.artifacts_dir}")
+        
+        # Generate metadata files for each agent
+        self._generate_metadata_files(metadata_dir)
+        
+        # Generate Kubernetes manifests
+        self._generate_k8s_manifests(k8s_dir)
+        
+        # Generate build and deployment scripts
+        self._generate_scripts(scripts_dir)
+        
+        # Generate additional workflow scripts
+        self._generate_workflow_scripts(scripts_dir)
+        
+        print(f"✅ Artifacts generated successfully!")
+        print(f"📊 Generated {len(self.workflow_config.agents)} agent metadata files")
+        print(f"📦 Generated Kubernetes manifests")
+        print(f"🔧 Generated build and deployment scripts")
+    
+    def _generate_metadata_files(self, metadata_dir: Path):
+        """Generate metadata.json files for each agent"""
+        for agent in self.workflow_config.agents:
+            metadata = self._create_agent_metadata(agent)
+            
+            # Determine metadata filename based on agent type and name
+            if agent.type == 'stream-source':
+                filename = f"metadata-{agent.name}.json"
+            elif agent.type == 'stream-sink':
+                filename = f"metadata-{agent.name}.json"
+            elif agent.type in ['condition', 'merge', 'split']:
+                filename = f"metadata-{agent.name}.json"
+            else:
+                filename = f"metadata-{agent.name}.json"
+            
+            metadata_file = metadata_dir / filename
+            with open(metadata_file, 'w') as f:
+                json.dump(metadata, f, indent=2)
+            
+            print(f"📄 Generated metadata: {metadata_file}")
+    
+    def _create_agent_metadata(self, agent: AgentConfig) -> Dict[str, Any]:
+        """Create metadata dictionary for an agent"""
+        # Generate encryption keys
+        private_key, public_key = self._generate_encryption_keys()
+        
+        # Extract dependencies from agent configuration
+        dependencies = agent.dependencies or {}
+        external_deps = dependencies.get('external', [])
+        
+        # Create base metadata structure matching existing format
+        metadata = {
+            "did": agent.did,
+            "publicKey": public_key,
+            "privateKey": private_key,
+            "streams": {
+                "subscribe": agent.inputs,
+                "publish": agent.outputs
+            },
+            "permissions": {
+                "read": agent.inputs,
+                "write": agent.outputs
+            },
+            "dependencies": {
+                "external": external_deps
+            },
+            "config": agent.config or {},
+            "source_code": agent.source_code or {}
+        }
+        
+        # Add agent-specific configurations
+        if agent.type == 'stream-source':
+            metadata["config"].update({
+                "description": f"Random data generator source {agent.name}",
+                "docker_image": f"droq/{agent.name}:v1",
+                "generator": "random_integer",
+                "range": [1, 50],
+                "interval_ms": 1000,
+                "locality": "local",
+                "remote_endpoint": "nats://droq-nats-server:4222"
+            })
+        elif agent.type == 'stream-sink':
+            metadata["config"].update({
+                "description": f"Sink agent {agent.name}",
+                "docker_image": f"droq/{agent.name}:v1",
+                "output_format": "json",
+                "log_level": "info"
+            })
+        elif agent.type == 'compute' and agent.operation:
+            metadata["config"].update({
+                "description": f"Compute agent {agent.name}",
+                "docker_image": f"droq/{agent.name}:v1",
+                "operation": agent.operation
+            })
+        
+        if agent.type in ['condition', 'merge', 'split']:
+            if "config" not in metadata:
+                metadata["config"] = {}
+            metadata["config"]["operator_type"] = agent.type
+        
+        return metadata
+    
+    def _generate_encryption_keys(self) -> tuple[str, str]:
+        """Generate Ed25519 encryption key pair"""
+        private_key = ed25519.Ed25519PrivateKey.generate()
+        public_key = private_key.public_key()
+        
+        # Serialize keys to base64
+        private_bytes = private_key.private_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PrivateFormat.Raw,
+            encryption_algorithm=serialization.NoEncryption()
+        )
+        
+        public_bytes = public_key.public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw
+        )
+        
+        private_b64 = base64.b64encode(private_bytes).decode('utf-8')
+        public_b64 = base64.b64encode(public_bytes).decode('utf-8')
+        
+        return private_b64, public_b64
+    
+    def _generate_k8s_manifests(self, k8s_dir: Path):
+        """Generate Kubernetes manifests"""
+        # Generate namespace
+        self._generate_namespace(k8s_dir)
+        
+        # Generate infrastructure manifests
+        self._generate_infrastructure(k8s_dir)
+        
+        # Generate NATS configuration
+        self._generate_nats_config(k8s_dir)
+        
+        # Generate agent manifests
+        self._generate_agent_manifests(k8s_dir)
+        
+        # Generate workflow orchestrator
+        self._generate_orchestrator(k8s_dir)
+        
+        # Generate Dapr components
+        self._generate_dapr_components(k8s_dir)
+    
+    def _generate_namespace(self, k8s_dir: Path):
+        """Generate namespace.yaml"""
+        namespace_manifest = {
+            "apiVersion": "v1",
+            "kind": "Namespace",
+            "metadata": {
+                "name": self.workflow_config.namespace,
+                "labels": {
+                    "app": self.workflow_config.name,
+                    "version": self.workflow_config.version
+                }
+            }
+        }
+        
+        with open(k8s_dir / "namespace.yaml", 'w') as f:
+            yaml.dump(namespace_manifest, f, default_flow_style=False)
+    
+    def _generate_infrastructure(self, k8s_dir: Path):
+        """Generate infrastructure manifests (NATS, Redis, Zipkin, Dapr Dashboard, Loki, Alloy, Grafana)"""
+        manifests = []
+        
+        # Dapr Dashboard ServiceAccount and RBAC
+        dashboard_serviceaccount = {
+            "apiVersion": "v1",
+            "kind": "ServiceAccount",
+            "metadata": {
+                "name": "dapr-dashboard",
+                "namespace": self.workflow_config.namespace
+            }
+        }
+        
+        dashboard_role = {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "Role",
+            "metadata": {
+                "name": "dapr-dashboard",
+                "namespace": self.workflow_config.namespace
+            },
+            "rules": [
+                {
+                    "apiGroups": [""],
+                    "resources": ["*"],
+                    "verbs": ["get", "list", "watch"]
+                }
+            ]
+        }
+        
+        dashboard_rolebinding = {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": {
+                "name": "dapr-dashboard",
+                "namespace": self.workflow_config.namespace
+            },
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "Role",
+                "name": "dapr-dashboard"
+            },
+            "subjects": [{
+                "kind": "ServiceAccount",
+                "name": "dapr-dashboard",
+                "namespace": self.workflow_config.namespace
+            }]
+        }
+        
+        # NATS Server
+        nats_deployment = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "droq-nats-server",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": {"app": "droq-nats-server"}},
+                "template": {
+                    "metadata": {"labels": {"app": "droq-nats-server"}},
+                    "spec": {
+                        "containers": [{
+                            "name": "nats",
+                            "image": "nats:2.10-alpine",
+                            "ports": [
+                                {"containerPort": 4222},
+                                {"containerPort": 8222},
+                                {"containerPort": 6222}
+                            ],
+                            "command": ["nats-server", "--jetstream", "--config", "/etc/nats/nats.conf"],
+                            "volumeMounts": [{"name": "nats-config", "mountPath": "/etc/nats"}],
+                            "resources": {
+                                "requests": {"memory": "128Mi", "cpu": "100m"},
+                                "limits": {"memory": "512Mi", "cpu": "500m"}
+                            }
+                        }],
+                        "volumes": [{"name": "nats-config", "configMap": {"name": "nats-config"}}]
+                    }
+                }
+            }
+        }
+        
+        nats_service = {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": "droq-nats-server",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "selector": {"app": "droq-nats-server"},
+                "ports": [
+                    {"name": "client", "port": 4222, "targetPort": 4222},
+                    {"name": "monitor", "port": 8222, "targetPort": 8222},
+                    {"name": "cluster", "port": 6222, "targetPort": 6222}
+                ]
+            }
+        }
+        
+        # Redis Server
+        redis_deployment = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "droq-redis",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": {"app": "droq-redis"}},
+                "template": {
+                    "metadata": {"labels": {"app": "droq-redis"}},
+                    "spec": {
+                        "containers": [{
+                            "name": "redis",
+                            "image": "redis:7-alpine",
+                            "ports": [{"containerPort": 6379}],
+                            "resources": {
+                                "requests": {"memory": "128Mi", "cpu": "100m"},
+                                "limits": {"memory": "256Mi", "cpu": "200m"}
+                            }
+                        }]
+                    }
+                }
+            }
+        }
+        
+        redis_service = {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": "droq-redis",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "selector": {"app": "droq-redis"},
+                "ports": [{"port": 6379, "targetPort": 6379}]
+            }
+        }
+        
+        # Zipkin Server
+        zipkin_deployment = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "droq-zipkin",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": {"app": "droq-zipkin"}},
+                "template": {
+                    "metadata": {"labels": {"app": "droq-zipkin"}},
+                    "spec": {
+                        "containers": [{
+                            "name": "zipkin",
+                            "image": "openzipkin/zipkin:latest",
+                            "ports": [{"containerPort": 9411}],
+                            "resources": {
+                                "requests": {"memory": "256Mi", "cpu": "200m"},
+                                "limits": {"memory": "512Mi", "cpu": "500m"}
+                            }
+                        }]
+                    }
+                }
+            }
+        }
+        
+        zipkin_service = {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": "droq-zipkin",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "selector": {"app": "droq-zipkin"},
+                "ports": [{"port": 9411, "targetPort": 9411}]
+            }
+        }
+        
+        # Dapr Dashboard
+        dapr_dashboard_deployment = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "dapr-dashboard",
+                "namespace": self.workflow_config.namespace,
+                "labels": {"app": "dapr-dashboard"}
+            },
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": {"app": "dapr-dashboard"}},
+                "template": {
+                    "metadata": {"labels": {"app": "dapr-dashboard"}},
+                    "spec": {
+                        "containers": [{
+                            "name": "dapr-dashboard",
+                            "image": "daprio/dashboard:latest",
+                            "ports": [{"containerPort": 8080}],
+                            "env": [
+                                {"name": "KUBERNETES_NAMESPACE", "value": self.workflow_config.namespace}
+                            ],
+                            "resources": {
+                                "requests": {"memory": "128Mi", "cpu": "100m"},
+                                "limits": {"memory": "256Mi", "cpu": "200m"}
+                            }
+                        }],
+                        "serviceAccountName": "dapr-dashboard"
+                    }
+                }
+            }
+        }
+        
+        dapr_dashboard_service = {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": "dapr-dashboard",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "type": "NodePort",
+                "selector": {"app": "dapr-dashboard"},
+                "ports": [{
+                    "port": 8080,
+                    "targetPort": 8080,
+                    "nodePort": 30808
+                }]
+            }
+        }
+        
+        # Loki (Log Aggregation)
+        loki_configmap = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": "loki-config",
+                "namespace": self.workflow_config.namespace
+            },
+            "data": {
+                "loki.yml": """auth_enabled: false
+server:
+  http_listen_port: 3100
+common:
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+schema_config:
+  configs:
+  - from: 2020-10-24
+    store: tsdb
+    object_store: filesystem
+    schema: v13
+    index:
+      prefix: index_
+      period: 24h
+limits_config:
+  reject_old_samples: false
+  reject_old_samples_max_age: 0
+  max_streams_per_user: 0
+  max_line_size: 256000
+"""
+            }
+        }
+        
+        loki_deployment = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "loki",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": {"app": "loki"}},
+                "template": {
+                    "metadata": {"labels": {"app": "loki"}},
+                    "spec": {
+                        "containers": [{
+                            "name": "loki",
+                            "image": "grafana/loki:latest",
+                            "ports": [{"containerPort": 3100}],
+                            "args": ["-config.file=/etc/loki/loki.yml", "-config.expand-env=true"],
+                            "volumeMounts": [
+                                {"name": "loki-config", "mountPath": "/etc/loki"},
+                                {"name": "loki-storage", "mountPath": "/loki"}
+                            ],
+                            "resources": {
+                                "requests": {"memory": "256Mi", "cpu": "200m"},
+                                "limits": {"memory": "512Mi", "cpu": "500m"}
+                            }
+                        }],
+                        "volumes": [
+                            {"name": "loki-config", "configMap": {"name": "loki-config"}},
+                            {"name": "loki-storage", "emptyDir": {}}
+                        ]
+                    }
+                }
+            }
+        }
+        
+        loki_service = {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": "loki",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "selector": {"app": "loki"},
+                "ports": [{"port": 3100, "targetPort": 3100}]
+            }
+        }
+        
+        # Grafana Alloy (Modern Log Collector - Replaces Promtail)
+        alloy_serviceaccount = {
+            "apiVersion": "v1",
+            "kind": "ServiceAccount",
+            "metadata": {
+                "name": "alloy",
+                "namespace": self.workflow_config.namespace
+            }
+        }
+        
+        alloy_clusterrole = {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRole",
+            "metadata": {"name": "alloy"},
+            "rules": [
+                {
+                    "apiGroups": [""],
+                    "resources": ["nodes", "nodes/proxy", "services", "endpoints", "pods"],
+                    "verbs": ["get", "list", "watch"]
+                },
+                {
+                    "apiGroups": ["apps"],
+                    "resources": ["replicasets"],
+                    "verbs": ["get", "list", "watch"]
+                }
+            ]
+        }
+        
+        alloy_clusterrolebinding = {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRoleBinding",
+            "metadata": {"name": "alloy"},
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "ClusterRole",
+                "name": "alloy"
+            },
+            "subjects": [{
+                "kind": "ServiceAccount",
+                "name": "alloy",
+                "namespace": self.workflow_config.namespace
+            }]
+        }
+        
+        # Alloy ConfigMap for log collection
+        alloy_configmap = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": "alloy-config",
+                "namespace": self.workflow_config.namespace
+            },
+            "data": {
+                "config.river": f"""logging {{
+  level = "info"
+}}
+
+loki.write "writelogs" {{
+  endpoint {{
+    url = "http://loki:3100/loki/api/v1/push"
+  }}
+}}
+
+local.file_match "podlogs" {{
+  targets = []
+}}
+
+loki.source.file "podlogs" {{
+  targets = local.file_match.podlogs.targets
+  forward_to = [loki.write.writelogs.receiver]
+}}
+"""
+            }
+        }
+        
+        alloy_daemonset = {
+            "apiVersion": "apps/v1",
+            "kind": "DaemonSet",
+            "metadata": {
+                "name": "alloy",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "selector": {"matchLabels": {"app": "alloy"}},
+                "template": {
+                    "metadata": {"labels": {"app": "alloy"}},
+                    "spec": {
+                        "containers": [{
+                            "name": "alloy",
+                            "image": "grafana/alloy:latest",
+                            "ports": [{"containerPort": 9080}],
+                            "args": ["run", "--server.http.listen-addr=0.0.0.0:9080", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.river"],
+                            "volumeMounts": [
+                                {"name": "alloy-config", "mountPath": "/etc/alloy"},
+                                {"name": "varlibdockercontainers", "mountPath": "/var/lib/docker/containers", "readOnly": True},
+                                {"name": "varlog", "mountPath": "/var/log", "readOnly": True}
+                            ],
+                            "resources": {
+                                "requests": {"memory": "128Mi", "cpu": "100m"},
+                                "limits": {"memory": "256Mi", "cpu": "200m"}
+                            }
+                        }],
+                        "volumes": [
+                            {"name": "alloy-config", "configMap": {"name": "alloy-config"}},
+                            {"name": "varlibdockercontainers", "hostPath": {"path": "/var/lib/docker/containers"}},
+                            {"name": "varlog", "hostPath": {"path": "/var/log"}}
+                        ],
+                        "tolerations": [{"operator": "Exists"}]
+                    }
+                }
+            }
+        }
+        
+        # Grafana (Log Viewer)
+        grafana_deployment = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "grafana",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": {"app": "grafana"}},
+                "template": {
+                    "metadata": {"labels": {"app": "grafana"}},
+                    "spec": {
+                        "containers": [{
+                            "name": "grafana",
+                            "image": "grafana/grafana:latest",
+                            "ports": [{"containerPort": 3000}],
+                            "env": [
+                                {"name": "GF_SECURITY_ADMIN_PASSWORD", "value": "admin"}
+                            ],
+                            "resources": {
+                                "requests": {"memory": "256Mi", "cpu": "200m"},
+                                "limits": {"memory": "512Mi", "cpu": "500m"}
+                            }
+                        }]
+                    }
+                }
+            }
+        }
+        
+        grafana_service = {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": "grafana",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "type": "NodePort",
+                "selector": {"app": "grafana"},
+                "ports": [{
+                    "port": 3000,
+                    "targetPort": 3000,
+                    "nodePort": 30140
+                }]
+            }
+        }
+        
+        # Grafana Alloy (Modern Log Collector - Replaces Promtail)
+        alloy_serviceaccount = {
+            "apiVersion": "v1",
+            "kind": "ServiceAccount",
+            "metadata": {
+                "name": "alloy",
+                "namespace": self.workflow_config.namespace
+            }
+        }
+        
+        alloy_clusterrole = {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRole",
+            "metadata": {"name": "alloy"},
+            "rules": [
+                {
+                    "apiGroups": [""],
+                    "resources": ["nodes", "nodes/proxy", "services", "endpoints", "pods"],
+                    "verbs": ["get", "list", "watch"]
+                },
+                {
+                    "apiGroups": [""],
+                    "resources": ["pods/log"],
+                    "verbs": ["get", "list"]
+                },
+                {
+                    "apiGroups": ["apps"],
+                    "resources": ["replicasets"],
+                    "verbs": ["get", "list", "watch"]
+                }
+            ]
+        }
+        
+        alloy_clusterrolebinding = {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "ClusterRoleBinding",
+            "metadata": {"name": "alloy"},
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "ClusterRole",
+                "name": "alloy"
+            },
+            "subjects": [{
+                "kind": "ServiceAccount",
+                "name": "alloy",
+                "namespace": self.workflow_config.namespace
+            }]
+        }
+        
+        alloy_configmap = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": "alloy-config",
+                "namespace": self.workflow_config.namespace
+            },
+            "data": {
+                "config.river": f"""logging {{
+  level = "info"
+}}
+
+loki.write "local" {{
+  endpoint {{
+    url = "http://loki:3100/loki/api/v1/push"
+  }}
+}}
+
+discovery.kubernetes "pods" {{
+  role = "pod"
+  namespaces {{
+    names = ["{self.workflow_config.namespace}"]
+  }}
+}}
+
+loki.source.kubernetes "pods" {{
+  targets = discovery.kubernetes.pods.targets
+  forward_to = [loki.write.local.receiver]
+}}
+"""
+            }
+        }
+        
+        alloy_daemonset = {
+            "apiVersion": "apps/v1",
+            "kind": "DaemonSet",
+            "metadata": {
+                "name": "alloy",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "selector": {"matchLabels": {"app": "alloy"}},
+                "template": {
+                    "metadata": {"labels": {"app": "alloy"}},
+                    "spec": {
+                        "serviceAccountName": "alloy",
+                        "containers": [{
+                            "name": "alloy",
+                            "image": "grafana/alloy:latest",
+                            "args": [
+                                "run",
+                                "--server.http.listen-addr=0.0.0.0:8080",
+                                "--storage.path=/var/lib/alloy/data",
+                                "/etc/alloy/config.river"
+                            ],
+                            "ports": [{"containerPort": 8080}],
+                            "volumeMounts": [
+                                {"name": "config", "mountPath": "/etc/alloy"},
+                                {"name": "varlib", "mountPath": "/var/lib/alloy"},
+                                {"name": "varlog", "mountPath": "/var/log", "readOnly": True}
+                            ],
+                            "resources": {
+                                "requests": {"memory": "128Mi", "cpu": "100m"},
+                                "limits": {"memory": "256Mi", "cpu": "200m"}
+                            }
+                        }],
+                        "volumes": [
+                            {"name": "config", "configMap": {"name": "alloy-config"}},
+                            {"name": "varlib", "emptyDir": {}},
+                            {"name": "varlog", "hostPath": {"path": "/var/log"}}
+                        ],
+                        "tolerations": [{"effect": "NoSchedule", "operator": "Exists"}]
+                    }
+                }
+            }
+        }
+        
+        manifests.extend([
+            dashboard_serviceaccount, dashboard_role, dashboard_rolebinding,
+            alloy_serviceaccount, alloy_clusterrole, alloy_clusterrolebinding,
+            nats_deployment, nats_service, 
+            redis_deployment, redis_service, 
+            zipkin_deployment, zipkin_service, 
+            dapr_dashboard_deployment, dapr_dashboard_service,
+            loki_configmap, loki_deployment, loki_service,
+            alloy_configmap, alloy_daemonset,
+            grafana_deployment, grafana_service
+        ])
+        
+        with open(k8s_dir / "infrastructure.yaml", 'w') as f:
+            yaml.dump_all(manifests, f, default_flow_style=False)
+    
+    def _generate_nats_config(self, k8s_dir: Path):
+        """Generate NATS configuration ConfigMap"""
+        nats_config = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": "nats-config",
+                "namespace": self.workflow_config.namespace
+            },
+            "data": {
+                "nats.conf": f"""# NATS Configuration for {self.workflow_config.name} workflow
+# Generated by Droq Workflow Builder SDK
+
+# Server configuration
+port: 4222
+http_port: 8222
+
+# JetStream configuration
+jetstream {{
+    store_dir: /data
+}}
+
+# Logging
+log_file: "/dev/stdout"
+logtime: true
+debug: false
+trace: false
+
+# Monitoring
+monitor_port: 8222
+"""
+            }
+        }
+        
+        with open(k8s_dir / "nats-config.yaml", 'w') as f:
+            yaml.dump(nats_config, f, default_flow_style=False)
+    
+    def _generate_metadata_configmaps(self, k8s_dir: Path):
+        """Generate ConfigMaps for all agent metadata"""
+        manifests = []
+        
+        for agent in self.workflow_config.agents:
+            metadata = self._create_agent_metadata(agent)
+            
+            # Determine ConfigMap name based on agent type and name
+            sanitized_name = self._sanitize_name(agent.name)
+            if agent.type == 'stream-source':
+                configmap_name = f"{sanitized_name}-metadata"
+                metadata_key = f"metadata-{sanitized_name}.json"
+            elif agent.type == 'stream-sink':
+                configmap_name = f"{sanitized_name}-metadata"
+                metadata_key = "metadata.json"
+            elif agent.type in ['condition', 'merge', 'split']:
+                configmap_name = f"{sanitized_name}-metadata"
+                metadata_key = "metadata.json"
+            else:
+                configmap_name = f"{sanitized_name}-metadata"
+                metadata_key = "metadata.json"
+            
+            configmap = {
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": {
+                    "name": configmap_name,
+                    "namespace": self.workflow_config.namespace
+                },
+                "data": {
+                    metadata_key: json.dumps(metadata, indent=2)
+                }
+            }
+            
+            manifests.append(configmap)
+        
+        # Write all ConfigMaps to a single file
+        with open(k8s_dir / "metadata-configmaps.yaml", 'w') as f:
+            yaml.dump_all(manifests, f, default_flow_style=False)
+    
+    def _generate_agent_manifests(self, k8s_dir: Path):
+        """Generate Kubernetes manifests for all agents"""
+        # Group agents by type
+        sources = [a for a in self.workflow_config.agents if a.type == 'stream-source']
+        computes = [a for a in self.workflow_config.agents if a.type == 'compute']
+        sinks = [a for a in self.workflow_config.agents if a.type == 'stream-sink']
+        operators = [a for a in self.workflow_config.agents if a.type in ['condition', 'merge', 'split']]
+        
+        # Generate ConfigMaps for all agents first
+        self._generate_metadata_configmaps(k8s_dir)
+        
+        # Generate manifests for each group
+        if sources:
+            self._generate_source_manifests(k8s_dir, sources)
+        if computes:
+            self._generate_compute_manifests(k8s_dir, computes)
+        if sinks:
+            self._generate_sink_manifests(k8s_dir, sinks)
+        if operators:
+            self._generate_operator_manifests(k8s_dir, operators)
+    
+    def _generate_source_manifests(self, k8s_dir: Path, sources: List[AgentConfig]):
+        """Generate manifests for source agents"""
+        manifests = []
+        
+        for i, source in enumerate(sources, 1):
+            sanitized_name = self._sanitize_name(source.name)
+            # Deployment
+            deployment = {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "metadata": {
+                    "name": f"droq-{sanitized_name}",
+                    "namespace": self.workflow_config.namespace,
+                    "labels": {"app": f"droq-{sanitized_name}"}
+                },
+                "spec": {
+                    "replicas": 1,
+                    "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
+                    "template": {
+                        "metadata": {
+                            "labels": {"app": f"droq-{sanitized_name}"},
+                            "annotations": {
+                                "dapr.io/enabled": "true",
+                                "dapr.io/app-id": f"droq-{sanitized_name}",
+                                "dapr.io/app-port": "0",  # No HTTP server, NATS only
+                                "dapr.io/config": "dapr-config",
+                                "dapr.io/log-level": "info"
+                            }
+                        },
+                        "spec": {
+                            "containers": [{
+                                "name": sanitized_name,
+                                "image": "droq-source:latest",
+                                "imagePullPolicy": "Never",
+                                "ports": [{"containerPort": 8000 + i}],
+                                "env": [
+                                    {"name": "DAPR_APP_ID", "value": f"droq-{sanitized_name}"},
+                                    {"name": "DAPR_APP_PORT", "value": str(8000 + i)},
+                                    {"name": "NATS_URL", "value": "nats://droq-nats-server:4222"}
+                                ],
+                                "volumeMounts": [{
+                                    "name": f"{sanitized_name}-metadata",
+                                    "mountPath": f"/app/metadata-{sanitized_name}.json",
+                                    "subPath": f"metadata-{sanitized_name}.json"
+                                }],
+                                "resources": source.resources
+                            }],
+                            "volumes": [{
+                                "name": f"{sanitized_name}-metadata",
+                                "configMap": {"name": f"{sanitized_name}-metadata"}
+                            }]
+                        }
+                    }
+                }
+            }
+            
+            # Service
+            service = {
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": {
+                    "name": f"droq-{sanitized_name}",
+                    "namespace": self.workflow_config.namespace
+                },
+                "spec": {
+                    "selector": {"app": f"droq-{sanitized_name}"},
+                    "ports": [{"port": 8000 + i, "targetPort": 8000 + i}]
+                }
+            }
+            
+            manifests.extend([deployment, service])
+        
+        # Write to file
+        with open(k8s_dir / "source-agents.yaml", 'w') as f:
+            yaml.dump_all(manifests, f, default_flow_style=False)
+    
+    def _generate_compute_manifests(self, k8s_dir: Path, computes: List[AgentConfig]):
+        """Generate manifests for compute agents"""
+        manifests = []
+        
+        for i, compute in enumerate(computes, 1):
+            sanitized_name = self._sanitize_name(compute.name)
+            # Similar structure to sources but for compute agents
+            deployment = {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "metadata": {
+                    "name": f"droq-{sanitized_name}",
+                    "namespace": self.workflow_config.namespace,
+                    "labels": {"app": f"droq-{sanitized_name}"}
+                },
+                "spec": {
+                    "replicas": 1,
+                    "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
+                    "template": {
+                        "metadata": {
+                            "labels": {"app": f"droq-{sanitized_name}"},
+                            "annotations": {
+                                "dapr.io/enabled": "true",
+                                "dapr.io/app-id": f"droq-{sanitized_name}",
+                                "dapr.io/app-port": "0",  # No HTTP server, NATS only
+                                "dapr.io/config": "dapr-config",
+                                "dapr.io/log-level": "info"
+                            }
+                        },
+                        "spec": {
+                            "containers": [{
+                                "name": sanitized_name,
+                                "image": f"droq-agent-{compute.operation}:latest",
+                                "imagePullPolicy": "Never",
+                                "ports": [{"containerPort": 8000 + i}],
+                                "env": [
+                                    {"name": "DAPR_APP_ID", "value": f"droq-{sanitized_name}"},
+                                    {"name": "DAPR_APP_PORT", "value": str(8000 + i)},
+                                    {"name": "NATS_URL", "value": "nats://droq-nats-server:4222"}
+                                ],
+                                "volumeMounts": [{
+                                    "name": f"{sanitized_name}-metadata",
+                                    "mountPath": "/app/metadata.json",
+                                    "subPath": "metadata.json"
+                                }],
+                                "resources": compute.resources
+                            }],
+                            "volumes": [{
+                                "name": f"{sanitized_name}-metadata",
+                                "configMap": {"name": f"{sanitized_name}-metadata"}
+                            }]
+                        }
+                    }
+                }
+            }
+            
+            service = {
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": {
+                    "name": f"droq-{sanitized_name}",
+                    "namespace": self.workflow_config.namespace
+                },
+                "spec": {
+                    "selector": {"app": f"droq-{sanitized_name}"},
+                    "ports": [{"port": 8000 + i, "targetPort": 8000 + i}]
+                }
+            }
+            
+            manifests.extend([deployment, service])
+        
+        with open(k8s_dir / "compute-agents.yaml", 'w') as f:
+            yaml.dump_all(manifests, f, default_flow_style=False)
+    
+    def _generate_sink_manifests(self, k8s_dir: Path, sinks: List[AgentConfig]):
+        """Generate manifests for sink agents"""
+        manifests = []
+        
+        for i, sink in enumerate(sinks, 1):
+            sanitized_name = self._sanitize_name(sink.name)
+            deployment = {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "metadata": {
+                    "name": f"droq-{sanitized_name}",
+                    "namespace": self.workflow_config.namespace,
+                    "labels": {"app": f"droq-{sanitized_name}"}
+                },
+                "spec": {
+                    "replicas": 1,
+                    "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
+                    "template": {
+                        "metadata": {
+                            "labels": {"app": f"droq-{sanitized_name}"},
+                            "annotations": {
+                                "dapr.io/enabled": "true",
+                                "dapr.io/app-id": f"droq-{sanitized_name}",
+                                "dapr.io/app-port": "0",  # No HTTP server, NATS only
+                                "dapr.io/config": "dapr-config",
+                                "dapr.io/log-level": "info"
+                            }
+                        },
+                        "spec": {
+                            "containers": [{
+                                "name": sanitized_name,
+                                "image": "droq-sink:latest",
+                                "imagePullPolicy": "Never",
+                                "ports": [{"containerPort": 8000 + i}],
+                                "env": [
+                                    {"name": "DAPR_APP_ID", "value": f"droq-{sanitized_name}"},
+                                    {"name": "DAPR_APP_PORT", "value": str(8000 + i)},
+                                    {"name": "NATS_URL", "value": "nats://droq-nats-server:4222"}
+                                ],
+                                "volumeMounts": [{
+                                    "name": f"{sanitized_name}-metadata",
+                                    "mountPath": "/app/metadata.json",
+                                    "subPath": "metadata.json"
+                                }],
+                                "resources": sink.resources
+                            }],
+                            "volumes": [{
+                                "name": f"{sanitized_name}-metadata",
+                                "configMap": {"name": f"{sanitized_name}-metadata"}
+                            }]
+                        }
+                    }
+                }
+            }
+            
+            service = {
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": {
+                    "name": f"droq-{sanitized_name}",
+                    "namespace": self.workflow_config.namespace
+                },
+                "spec": {
+                    "selector": {"app": f"droq-{sanitized_name}"},
+                    "ports": [{"port": 8000 + i, "targetPort": 8000 + i}]
+                }
+            }
+            
+            manifests.extend([deployment, service])
+        
+        with open(k8s_dir / "sink-agents.yaml", 'w') as f:
+            yaml.dump_all(manifests, f, default_flow_style=False)
+    
+    def _generate_operator_manifests(self, k8s_dir: Path, operators: List[AgentConfig]):
+        """Generate manifests for operator agents"""
+        manifests = []
+        
+        for i, operator in enumerate(operators, 1):
+            sanitized_name = self._sanitize_name(operator.name)
+            deployment = {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "metadata": {
+                    "name": f"droq-{sanitized_name}",
+                    "namespace": self.workflow_config.namespace,
+                    "labels": {"app": f"droq-{sanitized_name}"}
+                },
+                "spec": {
+                    "replicas": 1,
+                    "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
+                    "template": {
+                        "metadata": {
+                            "labels": {"app": f"droq-{sanitized_name}"},
+                            "annotations": {
+                                "dapr.io/enabled": "true",
+                                "dapr.io/app-id": f"droq-{sanitized_name}",
+                                "dapr.io/app-port": "0",  # No HTTP server, NATS only
+                                "dapr.io/config": "dapr-config",
+                                "dapr.io/log-level": "info"
+                            }
+                        },
+                        "spec": {
+                            "containers": [{
+                                "name": sanitized_name,
+                                "image": "droq-operators:latest",
+                                "imagePullPolicy": "Never",
+                                "ports": [{"containerPort": 8000 + i}],
+                                "env": [
+                                    {"name": "DAPR_APP_ID", "value": f"droq-{sanitized_name}"},
+                                    {"name": "DAPR_APP_PORT", "value": str(8000 + i)},
+                                    {"name": "NATS_URL", "value": "nats://droq-nats-server:4222"},
+                                    {"name": "OPERATOR_TYPE", "value": operator.type}
+                                ],
+                                "volumeMounts": [{
+                                    "name": f"{sanitized_name}-metadata",
+                                    "mountPath": "/app/metadata.json",
+                                    "subPath": "metadata.json"
+                                }],
+                                "resources": operator.resources
+                            }],
+                            "volumes": [{
+                                "name": f"{sanitized_name}-metadata",
+                                "configMap": {"name": f"{sanitized_name}-metadata"}
+                            }]
+                        }
+                    }
+                }
+            }
+            
+            service = {
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": {
+                    "name": f"droq-{sanitized_name}",
+                    "namespace": self.workflow_config.namespace
+                },
+                "spec": {
+                    "selector": {"app": f"droq-{sanitized_name}"},
+                    "ports": [{"port": 8000 + i, "targetPort": 8000 + i}]
+                }
+            }
+            
+            manifests.extend([deployment, service])
+        
+        with open(k8s_dir / "operator-agents.yaml", 'w') as f:
+            yaml.dump_all(manifests, f, default_flow_style=False)
+    
+    def _generate_orchestrator(self, k8s_dir: Path):
+        """Generate workflow orchestrator manifest"""
+        orchestrator = {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "droq-workflow-orchestrator",
+                "namespace": self.workflow_config.namespace,
+                "labels": {"app": "droq-workflow-orchestrator"}
+            },
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": {"app": "droq-workflow-orchestrator"}},
+                "template": {
+                    "metadata": {
+                        "labels": {"app": "droq-workflow-orchestrator"},
+                        "annotations": {
+                            "dapr.io/enabled": "true",
+                            "dapr.io/app-id": "droq-workflow-orchestrator",
+                            "dapr.io/app-port": "8000",
+                            "dapr.io/config": "dapr-config",
+                            "dapr.io/log-level": "info"
+                        }
+                    },
+                    "spec": {
+                        "containers": [{
+                            "name": "workflow-orchestrator",
+                            "image": "droq-workflow-orchestrator:latest",
+                            "imagePullPolicy": "Never",
+                            "ports": [{"containerPort": 8000}],
+                            "env": [
+                                {"name": "DAPR_APP_ID", "value": "droq-workflow-orchestrator"},
+                                {"name": "DAPR_APP_PORT", "value": "8000"},
+                                {"name": "NATS_URL", "value": "nats://droq-nats-server:4222"}
+                            ],
+                            "volumeMounts": [{
+                                "name": "workflow-config",
+                                "mountPath": "/app/flow.yml",
+                                "subPath": "flow.yml"
+                            }],
+                            "resources": {
+                                "requests": {"memory": "256Mi", "cpu": "200m"},
+                                "limits": {"memory": "512Mi", "cpu": "500m"}
+                            }
+                        }],
+                        "volumes": [{
+                            "name": "workflow-config",
+                            "configMap": {"name": f"{self.workflow_config.name}-config"}
+                        }]
+                    }
+                }
+            }
+        }
+        
+        service = {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "metadata": {
+                "name": "droq-workflow-orchestrator",
+                "namespace": self.workflow_config.namespace
+            },
+            "spec": {
+                "selector": {"app": "droq-workflow-orchestrator"},
+                "ports": [{"port": 8000, "targetPort": 8000}]
+            }
+        }
+        
+        with open(k8s_dir / "workflow-orchestrator.yaml", 'w') as f:
+            yaml.dump_all([orchestrator, service], f, default_flow_style=False)
+    
+    def _generate_dapr_components(self, k8s_dir: Path):
+        """Generate Dapr components configuration"""
+        dapr_components = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": "dapr-components",
+                "namespace": self.workflow_config.namespace
+            },
+            "data": {
+                "dapr-components.yml": f"""apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: jetstream-pubsub
+  namespace: {self.workflow_config.namespace}
+spec:
+  type: pubsub.jetstream
+  version: v1
+  metadata:
+    - name: natsURL
+      value: "nats://droq-nats-server:4222"
+    - name: streamName
+      value: "DROQ_STREAM"
+    - name: durableName
+      value: "droq-durable"
+    - name: queueGroupName
+      value: "droq-queue"
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: redis-state
+  namespace: {self.workflow_config.namespace}
+spec:
+  type: state.redis
+  version: v1
+  metadata:
+    - name: redisHost
+      value: "droq-redis:6379"
+    - name: redisPassword
+      value: ""
+---
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: redis-pubsub
+  namespace: {self.workflow_config.namespace}
+spec:
+  type: pubsub.redis
+  version: v1
+  metadata:
+    - name: redisHost
+      value: "droq-redis:6379"
+    - name: redisPassword
+      value: ""
+"""
+            }
+        }
+        
+        with open(k8s_dir / "dapr-components.yaml", 'w') as f:
+            yaml.dump(dapr_components, f, default_flow_style=False)
+    
+    def _generate_scripts(self, scripts_dir: Path):
+        """Generate build and deployment scripts"""
+        # Generate build script
+        build_script = f"""#!/bin/bash
+# Build script for {self.workflow_config.name} workflow
+
+echo "🐳 Building Docker Images for {self.workflow_config.name} Workflow..."
+
+# Build source agents
+"""
+        
+        sources = [a for a in self.workflow_config.agents if a.type == 'stream-source']
+        for source in sources:
+            sanitized_name = self._sanitize_name(source.name)
+            build_script += f"""
+echo "📡 Building {source.name} agent image..."
+docker build -t droq-source:latest -f {source.source_code['docker']['dockerfile']} .
+"""
+        
+        computes = [a for a in self.workflow_config.agents if a.type == 'compute']
+        for compute in computes:
+            sanitized_name = self._sanitize_name(compute.name)
+            build_script += f"""
+echo "🧮 Building {compute.name} agent image..."
+docker build -t droq-{sanitized_name}:latest -f {compute.source_code['docker']['dockerfile']} .
+"""
+        
+        sinks = [a for a in self.workflow_config.agents if a.type == 'stream-sink']
+        for sink in sinks:
+            sanitized_name = self._sanitize_name(sink.name)
+            build_script += f"""
+echo "📤 Building {sink.name} agent image..."
+docker build -t droq-sink:latest -f {sink.source_code['docker']['dockerfile']} .
+"""
+        
+        build_script += f"""
+echo "⚙️ Building operators image..."
+docker build -t droq-operators:latest -f sdk/operators/Dockerfile .
+
+echo "🎯 Building workflow orchestrator image..."
+docker build -t droq-{self.workflow_config.name}-orchestrator:latest -f docker/Dockerfile.workflow-orchestrator .
+
+echo "✅ All Docker images built successfully!"
+"""
+        
+        with open(scripts_dir / "build.sh", 'w') as f:
+            f.write(build_script)
+        
+        # Generate deploy script
+        deploy_script = f"""#!/bin/bash
+# Deploy script for {self.workflow_config.name} workflow
+
+echo "🚀 Deploying {self.workflow_config.name} Workflow to Kubernetes..."
+
+# Apply manifests
+kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/infrastructure.yaml
+kubectl apply -f k8s/source-agents.yaml
+kubectl apply -f k8s/compute-agents.yaml
+kubectl apply -f k8s/sink-agents.yaml
+kubectl apply -f k8s/operator-agents.yaml
+kubectl apply -f k8s/workflow-orchestrator.yaml
+
+echo "✅ {self.workflow_config.name} workflow deployed successfully!"
+"""
+        
+        with open(scripts_dir / "deploy.sh", 'w') as f:
+            f.write(deploy_script)
+        
+        # Make scripts executable
+        os.chmod(scripts_dir / "build.sh", 0o755)
+        os.chmod(scripts_dir / "deploy.sh", 0o755)
+    
+    def _generate_workflow_scripts(self, scripts_dir: Path):
+        """Generate additional workflow-specific scripts"""
+        # Generate stream initialization script
+        self._generate_stream_init_script(scripts_dir)
+        
+        # Generate monitoring script
+        self._generate_monitoring_script(scripts_dir)
+        
+        # Generate workflow management script
+        self._generate_workflow_management_script(scripts_dir)
+    
+    def _generate_stream_init_script(self, scripts_dir: Path):
+        """Generate NATS stream initialization script"""
+        stream_init_script = f"""#!/usr/bin/env python3
+\"\"\"
+Script to initialize NATS streams for the {self.workflow_config.name} workflow
+Generated by Droq Workflow Builder SDK
+\"\"\"
+import asyncio
+import nats
+import os
+import sys
+
+async def main():
+    # Connect to NATS
+    try:
+        nc = await nats.connect("nats://droq-nats-server:4222")
+        js = nc.jetstream()
+        
+        # Define all streams needed for the workflow
+        streams = [
+            {{
+                "name": "WORKFLOW_{self.workflow_config.name}",
+                "subjects": ["streams.droq.{self.workflow_config.name}.local.public.*"],
+                "retention": "workqueue",
+                "storage": "memory",
+                "replicas": 1,
+                "max_age": 3600,  # 1 hour
+                "max_msgs": 10000,
+                "max_bytes": 1024 * 1024,  # 1MB
+                "discard": "old"
+            }}
+        ]
+        
+        print("🚀 Initializing NATS streams for {self.workflow_config.name} workflow...")
+        
+        for stream_config in streams:
+            try:
+                # Check if stream already exists
+                try:
+                    stream_info = await js.stream_info(stream_config["name"])
+                    print(f"✅ Stream {{stream_config['name']}} already exists")
+                except nats.js.errors.NotFoundError:
+                    # Create the stream
+                    await js.add_stream(**stream_config)
+                    print(f"✅ Created stream: {{stream_config['name']}}")
+                    
+            except Exception as e:
+                print(f"❌ Error creating stream {{stream_config['name']}}: {{e}}")
+        
+        print("🎉 Stream initialization complete!")
+        await nc.close()
+        
+    except Exception as e:
+        print(f"❌ Failed to connect to NATS: {{e}}")
+        sys.exit(1)
+
+if __name__ == "__main__":
+    asyncio.run(main())
+"""
+        
+        with open(scripts_dir / "init-streams.py", 'w') as f:
+            f.write(stream_init_script)
+        os.chmod(scripts_dir / "init-streams.py", 0o755)
+    
+    def _generate_monitoring_script(self, scripts_dir: Path):
+        """Generate monitoring script for the workflow"""
+        monitoring_script = f"""#!/bin/bash
+# Monitoring script for {self.workflow_config.name} workflow
+# Generated by Droq Workflow Builder SDK
+
+echo "🔍 Monitoring {self.workflow_config.name} Workflow"
+echo "================================================"
+
+# Check pod status
+echo "📊 Pod Status:"
+kubectl get pods -n droq-workflow
+
+echo ""
+echo "🔗 Services:"
+kubectl get svc -n droq-workflow
+
+echo ""
+echo "📋 ConfigMaps:"
+kubectl get configmap -n droq-workflow
+
+echo ""
+echo "🌐 Dapr Components:"
+kubectl get component -n droq-workflow
+
+echo ""
+echo "⚙️ Dapr Configuration:"
+kubectl get configuration -n droq-workflow
+
+echo ""
+echo "📈 NATS Stream Info:"
+kubectl run nats-monitor --image=curlimages/curl --rm --restart=Never -n droq-workflow -- curl -s http://droq-nats-server:8222/jsz | jq '.'
+
+echo ""
+echo "🎯 Agent Logs (last 5 lines each):"
+"""
+        
+        # Add agent log checking for each agent
+        for agent in self.workflow_config.agents:
+            sanitized_name = self._sanitize_name(agent.name)
+            monitoring_script += f"""
+echo "--- {agent.name} ({agent.type}) ---"
+kubectl logs -n droq-workflow deployment/droq-{sanitized_name} --tail=5 2>/dev/null || echo "No logs available"
+"""
+        
+        with open(scripts_dir / "monitor.sh", 'w') as f:
+            f.write(monitoring_script)
+        os.chmod(scripts_dir / "monitor.sh", 0o755)
+    
+    def _generate_workflow_management_script(self, scripts_dir: Path):
+        """Generate workflow management script"""
+        management_script = f"""#!/bin/bash
+# Workflow management script for {self.workflow_config.name}
+# Generated by Droq Workflow Builder SDK
+
+WORKFLOW_NAME="{self.workflow_config.name}"
+NAMESPACE="droq-workflow"
+
+case "$1" in
+    "start")
+        echo "🚀 Starting {self.workflow_config.name} workflow..."
+        # Create namespace first
+        kubectl create namespace droq-workflow
+        # Apply infrastructure first
+        kubectl apply -f ../k8s/nats-config.yaml
+        kubectl apply -f ../k8s/infrastructure.yaml
+        kubectl apply -f ../k8s/dapr-components.yaml
+        kubectl apply -f ../k8s/metadata-configmaps.yaml
+        kubectl apply -f ../k8s/compute-agents.yaml
+        # Initialize streams after infrastructure is ready
+        sleep 10
+        kubectl run stream-init --image=python:3.11-slim --restart=Never -n droq-workflow -- python3 -c "
+import asyncio
+import nats
+
+async def main():
+    try:
+        nc = await nats.connect('nats://droq-nats-server:4222')
+        js = nc.jetstream()
+        
+        await js.add_stream(
+            name='WORKFLOW_droq_stream_workflow',
+            subjects=['streams.droq.droq_stream_workflow.local.public.*'],
+            retention='workqueue',
+            storage='memory',
+            replicas=1,
+            max_age=3600,
+            max_msgs=10000,
+            max_bytes=1024*1024,
+            discard='old'
+        )
+        print('✅ Stream created successfully')
+    except Exception as e:
+        print(f'Stream already exists or error: {{e}}')
+    finally:
+        await nc.close()
+
+asyncio.run(main())
+"
+        echo "✅ Workflow started!"
+        ;;
+    "stop")
+        echo "🛑 Stopping {self.workflow_config.name} workflow..."
+        kubectl delete namespace $NAMESPACE
+        echo "✅ Workflow stopped!"
+        ;;
+    "restart")
+        echo "🔄 Restarting {self.workflow_config.name} workflow..."
+        $0 stop
+        sleep 5
+        $0 start
+        ;;
+    "status")
+        echo "📊 {self.workflow_config.name} workflow status:"
+        kubectl get pods -n $NAMESPACE
+        ;;
+    "logs")
+        echo "📋 {self.workflow_config.name} workflow logs:"
+        ./monitor.sh
+        ;;
+    "init-streams")
+        echo "🌊 Initializing NATS streams..."
+        ./init-streams.py
+        ;;
+    *)
+        echo "Usage: $0 {{start|stop|restart|status|logs|init-streams}}"
+        echo ""
+        echo "Commands:"
+        echo "  start        - Start the workflow"
+        echo "  stop         - Stop the workflow"
+        echo "  restart      - Restart the workflow"
+        echo "  status       - Show workflow status"
+        echo "  logs         - Show workflow logs"
+        echo "  monitor      - Real-time log monitoring"
+        echo "  init-streams - Initialize NATS streams"
+        exit 1
+        ;;
+    "monitor")
+        echo "📊 Real-time Log Monitoring for {self.workflow_config.name}:"
+        echo "Press Ctrl+C to stop monitoring"
+        echo "Monitoring: Source, Compute, Sink, Condition, Merge agents..."
+        
+        # Start monitoring logs from key agents
+        kubectl logs -n droq-workflow -f deployment/droq-source1 -c source1 --tail=20 &
+        kubectl logs -n droq-workflow -f deployment/droq-agent-sum -c agent-sum --tail=20 &
+        kubectl logs -n droq-workflow -f deployment/droq-sink-console -c sink-console --tail=20 &
+        kubectl logs -n droq-workflow -f deployment/droq-branch-product-gt-50 --tail=20 &
+        kubectl logs -n droq-workflow -f deployment/droq-merge-agent-outputs --tail=20 &
+        
+        # Wait for all background processes
+        wait
+        ;;
+esac
+"""
+        
+        with open(scripts_dir / "manage.sh", 'w') as f:
+            f.write(management_script)
+        os.chmod(scripts_dir / "manage.sh", 0o755)
+
+
+def main():
+    """Main entry point"""
+    if len(sys.argv) != 2:
+        print("Usage: python build.py <flow.yml>")
+        sys.exit(1)
+    
+    flow_file = sys.argv[1]
+    
+    if not os.path.exists(flow_file):
+        print(f"Error: Flow file '{flow_file}' not found")
+        sys.exit(1)
+    
+    # Create builder and generate artifacts
+    builder = DroqWorkflowBuilder(flow_file)
+    
+    try:
+        # Load workflow configuration
+        workflow_config = builder.load_workflow()
+        print(f"📋 Loaded workflow: {workflow_config.name} v{workflow_config.version}")
+        print(f"🔢 Found {len(workflow_config.agents)} agents")
+        
+        # Generate all artifacts
+        builder.generate_artifacts()
+        
+    except Exception as e:
+        print(f"❌ Error: {e}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

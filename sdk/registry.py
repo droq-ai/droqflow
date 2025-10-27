@@ -30,7 +30,7 @@ except ImportError:
 # Import encryption and NATS modules
 try:
     from .encryption import StreamEncryption
-    from .nats_client import NATSClient
+    from .stream import NATSClient
     ENCRYPTION_AVAILABLE = True
 except ImportError:
     ENCRYPTION_AVAILABLE = False
