@@ -131,15 +131,18 @@ const NodeToolbarComponent = memo(
     const hasSelectOutput = hasOutputs && !hasGroupOutputs;
     const hasOnlyOneOutput = data.node?.outputs?.length === 1;
     
-    // Allow minimization for Split Stream and Condition components even with group_outputs
-    const isSplitOrCondition = 
+    // Allow minimization for Split Stream, Condition, and Stream Sink components even with group_outputs or no outputs
+    const isSplitOrConditionOrSink = 
       data.node?.display_name === 'Split Stream' || 
       data.node?.display_name === 'Condition' ||
+      data.node?.display_name === 'Stream Sink' ||
       data.node?.type?.toLowerCase().includes('split') ||
       data.node?.type?.toLowerCase().includes('condition') ||
+      data.node?.type?.toLowerCase().includes('stream-sink') ||
+      data.node?.type?.toLowerCase().includes('sink') ||
       data.type === 'ConditionalRouter';
 
-    const isMinimal = hasSelectOutput || hasOnlyOneOutput || (isSplitOrCondition && hasOutputs);
+    const isMinimal = hasSelectOutput || hasOnlyOneOutput || (isSplitOrConditionOrSink && (hasOutputs || data.node?.outputs?.length === 0));
 
     const [toolMode, setToolMode] = useState(
       () =>

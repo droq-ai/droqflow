@@ -60,6 +60,7 @@ export function convertDroqToLangflowAPI(workflow: DroqWorkflow, existingTypes?:
         outputs: outputs,
         input_types: getInputTypesForDroqType(nodeType),
         output_types: getOutputTypesForDroqType(nodeType),
+        icon: getIconForDroqType(nodeType),
         beta: nodeType === 'merge' || nodeType === 'split' ? true : false,
         legacy: false,
         documentation: getDocumentationForDroqType(nodeType),
@@ -165,6 +166,29 @@ function createMinimalTemplate(nodeType: DroqNodeType): APITemplateType {
 
     case 'stream-source':
       return {
+        ...baseTemplate,
+        // Hide name and description fields
+        name: {
+          ...baseTemplate.name,
+          show: false,
+        },
+        description: {
+          ...baseTemplate.description,
+          show: false,
+        },
+        // Toggle between using docker image or dockerfile path
+        use_docker_image: {
+          display_name: 'Use Docker Image',
+          name: 'use_docker_image',
+          type: 'bool',
+          value: true, // Default to using docker image
+          required: false,
+          list: false,
+          show: true,
+          readonly: false,
+          info: 'Toggle to use a Docker image directly, or untoggle to use a Dockerfile path',
+        },
+        // Docker image (shown when use_docker_image is true)
         docker_image: {
           display_name: 'Docker Image',
           name: 'docker_image',
@@ -173,13 +197,54 @@ function createMinimalTemplate(nodeType: DroqNodeType): APITemplateType {
           required: false,
           list: false,
           show: true,
-          advanced: true,
+          advanced: false, // Show in main UI for easier access
           readonly: false,
-          info: 'Docker image for building and deploying the source',
+          combobox: true, // Enable search/combobox functionality
+          options: [
+            'droq/source-node-api:latest',
+            'droq/source-node-db:latest',
+            'droq/source-node-random-gen:latest',
+          ], // Standard latest images
+          info: 'Select a Docker image for the source node: droq/source-node-api:latest (API calls/curl), droq/source-node-db:latest (database queries), or droq/source-node-random-gen:latest (random data generator)',
+        },
+        // Dockerfile path (shown when use_docker_image is false)
+        dockerfile_path: {
+          display_name: 'Dockerfile Path',
+          name: 'dockerfile_path',
+          type: 'str',
+          value: './agents/source/Dockerfile',
+          required: false,
+          list: false,
+          show: false, // Hidden by default, shown when use_docker_image is false
+          advanced: false, // Show in main UI when visible, not just in Advanced section
+          readonly: false,
+          info: 'Path to the Dockerfile for building the source agent (e.g., ./agents/source/Dockerfile)',
+        },
+        // Parameters - list of environment variable values (supports Langflow variables)
+        parameters: {
+          display_name: 'Parameters',
+          name: 'parameters',
+          type: 'str',
+          value: [],
+          required: false,
+          list: true, // List type for multiple values
+          show: true,
+          readonly: false,
+          input_types: [], // Accept values that support variables
+          info: `Environment variables and parameters needed to run this source node. Each value supports Langflow global variables - use the variable picker dropdown.
+
+Required parameters by Docker Image:
+• droq/source-node-api: URL (API endpoint), method (GET/POST/PATCH/PUT/DELETE) OR curl_command, headers (optional), api_key (optional)
+• droq/source-node-db: database_url (connection string), sql_query (SQL query to execute)
+
+Add each parameter value using the + button. Use global variables for sensitive values like API keys and database credentials.`,
         },
       };
 
     case 'compute':
+      // Generate dynamic input fields based on count (default: 1 input)
+      const computeInputFields = getComputeInputsFromCount(1);
+      
       return {
         ...baseTemplate,
         // Hide name and description fields
@@ -191,19 +256,21 @@ function createMinimalTemplate(nodeType: DroqNodeType): APITemplateType {
           ...baseTemplate.description,
           show: false,
         },
-        // Input field - input stream topic determined from connection
-        input: {
-          display_name: 'Input',
-          name: 'input',
+        // Number of inputs - user selects how many inputs this compute node should accept
+        input_count: {
+          display_name: 'Number of Inputs',
+          name: 'input_count',
           type: 'str',
-          value: '',
+          value: '1',
           required: true,
           list: false,
           show: true,
           readonly: false,
-          input_types: ['Data'], // Accept Data type from connections
-          info: 'Input stream topic (automatically determined from connection)',
+          options: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
+          info: 'Number of input streams for this compute node. Each input will appear as a separate input handle on the node. Connect sources to these input handles.',
         },
+        // Dynamic input fields - generated based on input_count (default: 1 input)
+        ...computeInputFields,
         // Toggle between using docker image or source code
         use_source_code: {
           display_name: 'Use Source Code',
@@ -540,7 +607,7 @@ function getComponentNameForDroqType(droqType: DroqNodeType): string {
  */
 function getDescriptionForDroqType(droqType: DroqNodeType): string {
   const descriptionMap: Record<DroqNodeType, string> = {
-    'stream-source': 'Generates data streams from various sources',
+    'stream-source': 'Collects data streams from various sources',
     'compute': 'Processes input data streams with computational and agentic operations',
     'condition': 'Routes an input stream message to a corresponding output stream based on the expression',
     'merge': 'Combines multiple input streams into a single output stream (fan-in operation)',
@@ -690,6 +757,34 @@ export function getInputsFromCount(inputCount: any): Record<string, any> {
       type: 'str',
       value: '',
       required: i <= 2, // First 2 inputs are required, rest optional
+      list: false,
+      show: i <= count, // Only show inputs up to the selected count
+      readonly: false,
+      input_types: ['Data'], // Accept Data type from connections
+      info: `Input stream ${i} topic (automatically determined from connection)`,
+    };
+  }
+  
+  return inputFields;
+}
+
+/**
+ * Generates input template fields for compute nodes from input count
+ * Similar to getInputsFromCount but supports 1 input minimum (for compute)
+ */
+export function getComputeInputsFromCount(inputCount: any): Record<string, any> {
+  const count = typeof inputCount === 'string' ? parseInt(inputCount, 10) : (inputCount || 1);
+  const maxCount = Math.max(1, Math.min(10, count)); // Between 1 and 10
+  
+  const inputFields: Record<string, any> = {};
+  
+  for (let i = 1; i <= maxCount; i++) {
+    inputFields[`input${i}`] = {
+      display_name: `Input ${i}`,
+      name: `input${i}`,
+      type: 'str',
+      value: '',
+      required: i === 1, // Only first input is required, rest optional
       list: false,
       show: i <= count, // Only show inputs up to the selected count
       readonly: false,
@@ -871,7 +966,7 @@ function getIconForDroqType(droqType: DroqNodeType): string {
     'compute': 'Cpu', 
     'condition': 'GitBranch',
     'merge': 'GitMerge',
-    'split': 'GitBranch',
+    'split': 'Scissors', // Scissors icon represents splitting/cutting streams (same as Text Splitters)
     'stream-sink': 'Database',
   };
   
@@ -934,17 +1029,101 @@ function createDroqTemplate(node: DroqNode): APITemplateType {
   // Add type-specific properties
   switch (node.type) {
     case 'stream-source':
-      return {
+      // Check if docker image mode is enabled (default true if not specified)
+      const useDockerImage = (node.config as any)?.use_docker_image !== false; // Default to true
+      // Extract dockerfile path from source_code if it exists
+      const dockerfilePath = (node.source_code as any)?.docker?.dockerfile || 
+                            (node.source_code as any)?.path ? `${(node.source_code as any).path}/Dockerfile` : 
+                            './agents/source/Dockerfile';
+      
+      const dockerImage = node.config?.docker_image || '';
+      
+      const template: any = {
         ...baseTemplate,
+        // Hide name and description fields
+        name: {
+          ...baseTemplate.name,
+          show: false,
+        },
+        description: {
+          ...baseTemplate.description,
+          show: false,
+        },
+        // Toggle between using docker image or dockerfile path
+        use_docker_image: {
+          display_name: 'Use Docker Image',
+          name: 'use_docker_image',
+          type: 'bool',
+          value: useDockerImage,
+          required: false,
+          list: false,
+          show: true,
+          readonly: false,
+          info: 'Toggle to use a Docker image directly, or untoggle to use a Dockerfile path',
+        },
+        // Docker image (shown when use_docker_image is true)
+        docker_image: {
+          display_name: 'Docker Image',
+          name: 'docker_image',
+          type: 'str',
+          value: node.config?.docker_image || '',
+          required: false,
+          list: false,
+          show: useDockerImage, // Show only when using docker image
+          advanced: false, // Show in main UI for easier access
+          readonly: false,
+          combobox: true, // Enable search/combobox functionality
+          options: [
+            'droq/source-node-api:latest',
+            'droq/source-node-db:latest',
+            'droq/source-node-random-gen:latest',
+          ], // Standard latest images
+          info: 'Select a Docker image for the source node: droq/source-node-api:latest (API calls/curl), droq/source-node-db:latest (database queries), or droq/source-node-random-gen:latest (random data generator)',
+        },
+        // Dockerfile path (shown when use_docker_image is false)
+        dockerfile_path: {
+          display_name: 'Dockerfile Path',
+          name: 'dockerfile_path',
+          type: 'str',
+          value: dockerfilePath,
+          required: false,
+          list: false,
+          show: !useDockerImage, // Show only when not using docker image
+          advanced: false, // Show in main UI when visible, not just in Advanced section
+          readonly: false,
+          info: 'Path to the Dockerfile for building the source agent (e.g., ./agents/source/Dockerfile)',
+        },
+        // Parameters - list of environment variable values (supports Langflow variables)
+        parameters: {
+          display_name: 'Parameters',
+          name: 'parameters',
+          type: 'str',
+          value: Array.isArray(node.config?.parameters) ? node.config.parameters : 
+                 (node.config?.parameters ? Object.values(node.config.parameters) : []),
+          required: false,
+          list: true, // List type for multiple values
+          show: true,
+          readonly: false,
+          input_types: [], // Accept values that support variables
+          info: `Environment variables and parameters needed to run this source node. Each value supports Langflow global variables - use the variable picker dropdown.
+
+Required parameters by Docker Image:
+• droq/source-node-api: URL (API endpoint), method (GET/POST/PATCH/PUT/DELETE) OR curl_command, headers (optional), api_key (optional)
+• droq/source-node-db: database_url (connection string), sql_query (SQL query to execute)
+
+Add each parameter value using the + button. Use global variables for sensitive values like API keys and database credentials.`,
+        },
+        // Advanced/Internal configuration (hidden in main UI)
         generator: {
           display_name: 'Generator Type',
           name: 'generator',
           type: 'str',
           value: node.config?.generator || 'random_integer',
           options: ['random_integer', 'random_float', 'counter', 'file_reader'],
-          required: true,
+          required: false,
           list: false,
-          show: true,
+          show: false, // Move to advanced
+          advanced: true,
           readonly: false,
           info: 'Type of data generator for the stream source',
         },
@@ -955,7 +1134,8 @@ function createDroqTemplate(node: DroqNode): APITemplateType {
           value: node.config?.range || [1, 100],
           required: false,
           list: false,
-          show: true,
+          show: false, // Move to advanced
+          advanced: true,
           readonly: false,
           info: 'Range of values to generate (min, max)',
         },
@@ -964,9 +1144,10 @@ function createDroqTemplate(node: DroqNode): APITemplateType {
           name: 'interval_ms',
           type: 'int',
           value: node.config?.interval_ms || 1000,
-          required: true,
+          required: false,
           list: false,
-          show: true,
+          show: false, // Move to advanced
+          advanced: true,
           readonly: false,
           info: 'Interval between data generation in milliseconds',
         },
@@ -977,7 +1158,8 @@ function createDroqTemplate(node: DroqNode): APITemplateType {
           value: node.config?.encryption || false,
           required: false,
           list: false,
-          show: true,
+          show: false, // Move to advanced
+          advanced: true,
           readonly: false,
           info: 'Whether to encrypt the data stream',
         },
@@ -989,7 +1171,8 @@ function createDroqTemplate(node: DroqNode): APITemplateType {
           options: ['local', 'remote'],
           required: false,
           list: false,
-          show: true,
+          show: false, // Move to advanced
+          advanced: true,
           readonly: false,
           info: 'Whether the source runs locally or remotely',
         },
@@ -1000,31 +1183,10 @@ function createDroqTemplate(node: DroqNode): APITemplateType {
           value: node.config?.remote_endpoint || '',
           required: false,
           list: false,
-          show: true,
+          show: false, // Move to advanced
+          advanced: true,
           readonly: false,
           info: 'Remote endpoint URL for remote sources',
-        },
-        output: {
-          display_name: 'Output Stream',
-          name: 'output',
-          type: 'str',
-          value: node.output || '',
-          required: true,
-          list: false,
-          show: true,
-          readonly: false,
-          info: 'Output stream topic/name for this source',
-        },
-        source_code: {
-          display_name: 'Source Code',
-          name: 'source_code',
-          type: 'dict',
-          value: node.source_code || { path: './agents/source', type: 'local' },
-          required: false,
-          list: false,
-          show: true,
-          readonly: false,
-          info: 'Source code configuration for the agent',
         },
         dependencies: {
           display_name: 'Dependencies',
@@ -1033,15 +1195,144 @@ function createDroqTemplate(node: DroqNode): APITemplateType {
           value: node.dependencies || { external: [] },
           required: false,
           list: false,
-          show: true,
+          show: false,
+          advanced: true,
           readonly: false,
           info: 'External dependencies for this component',
         },
       };
 
+      // Add dynamic fields based on selected docker_image if already set
+      if (dockerImage && (dockerImage.includes('source-node-api') || dockerImage.includes('source-node-db'))) {
+        if (dockerImage.includes('source-node-api')) {
+          const config = node.config as any;
+          // Determine current API mode (URL or cURL)
+          const currentMode = config?.api_mode || (config?.curl_command ? 'cURL' : 'URL');
+          
+          // Add API mode selector
+          template.api_mode = {
+            display_name: 'API Mode',
+            name: 'api_mode',
+            type: 'str',
+            value: currentMode,
+            required: true,
+            list: false,
+            show: true,
+            readonly: false,
+            options: ['URL', 'cURL'],
+            info: 'Select how to make the API call: URL (enter URL and HTTP method) or cURL (enter full curl command)',
+          };
+          
+          // URL mode fields
+          const isUrlMode = currentMode === 'URL';
+          template.api_url = {
+            display_name: 'API URL',
+            name: 'api_url',
+            type: 'str',
+            value: config?.api_url || config?.url || '',
+            required: isUrlMode,
+            list: false,
+            show: isUrlMode,
+            readonly: false,
+            info: 'The API endpoint URL to call (e.g., https://api.example.com/data)',
+          };
+          
+          template.method = {
+            display_name: 'HTTP Method',
+            name: 'method',
+            type: 'str',
+            value: config?.method || 'GET',
+            required: false,
+            list: false,
+            show: isUrlMode,
+            readonly: false,
+            options: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
+            info: 'HTTP method for the API call',
+          };
+          
+          // cURL mode field
+          const isCurlMode = currentMode === 'cURL';
+          template.curl_command = {
+            display_name: 'cURL Command',
+            name: 'curl_command',
+            type: 'str',
+            value: config?.curl_command || '',
+            required: isCurlMode,
+            list: false,
+            show: isCurlMode,
+            readonly: false,
+            multiline: true,
+            info: 'Full curl command to execute (e.g., curl -X GET https://api.example.com/data -H "Authorization: Bearer token")',
+          };
+          
+          // Common fields (shown in both modes)
+          template.headers = {
+            display_name: 'Headers',
+            name: 'headers',
+            type: 'str',
+            value: config?.headers || '',
+            required: false,
+            list: false,
+            show: true,
+            readonly: false,
+            multiline: true,
+            info: 'Optional HTTP headers as JSON object (e.g., {"Authorization": "Bearer token", "Content-Type": "application/json"})',
+          };
+          
+          template.api_key = {
+            display_name: 'API Key',
+            name: 'api_key',
+            type: 'str',
+            value: config?.api_key || '',
+            required: false,
+            list: false,
+            show: true,
+            readonly: false,
+            load_from_db: false,
+            info: 'Optional API key for authentication. Use the globe icon to select a global variable for secure storage.',
+          };
+        } else if (dockerImage.includes('source-node-db')) {
+          const config = node.config as any;
+          // Add Database-specific fields
+          template.database_url = {
+            display_name: 'Database URL',
+            name: 'database_url',
+            type: 'str',
+            value: config?.database_url || '',
+            required: true,
+            list: false,
+            show: true,
+            readonly: false,
+            load_from_db: false,
+            info: 'Database connection string (e.g., postgresql://user:password@host:5432/dbname). Use the globe icon to select a global variable for secure storage.',
+          };
+          
+          template.sql_query = {
+            display_name: 'SQL Query',
+            name: 'sql_query',
+            type: 'str',
+            value: config?.sql_query || '',
+            required: true,
+            list: false,
+            show: true,
+            readonly: false,
+            multiline: true,
+            info: 'SQL query to execute on the database (e.g., SELECT * FROM table WHERE condition)',
+          };
+        }
+      }
+
+      return template;
+
     case 'compute':
       // Check if source code mode is enabled
       const useSourceCode = (node.config as any)?.use_source_code || false;
+      
+      // Get input count from node config or default to 1
+      const computeInputCount = (node.config as any)?.input_count || '1';
+      
+      // Generate dynamic input fields based on count
+      const computeInputFields = getComputeInputsFromCount(computeInputCount);
       
       return {
         ...baseTemplate,
@@ -1054,19 +1345,21 @@ function createDroqTemplate(node: DroqNode): APITemplateType {
           ...baseTemplate.description,
           show: false,
         },
-        // Input field - input stream topic determined from connection
-        input: {
-          display_name: 'Input',
-          name: 'input',
+        // Number of inputs - user selects how many inputs this compute node should accept
+        input_count: {
+          display_name: 'Number of Inputs',
+          name: 'input_count',
           type: 'str',
-          value: '',
+          value: computeInputCount,
           required: true,
           list: false,
           show: true,
           readonly: false,
-          input_types: ['Data'], // Accept Data type from connections
-          info: 'Input stream topic (automatically determined from connection)',
+          options: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
+          info: 'Number of input streams for this compute node. Each input will appear as a separate input handle on the node. Connect sources to these input handles.',
         },
+        // Dynamic input fields - generated based on input_count
+        ...computeInputFields,
         // Toggle between using docker image or source code
         use_source_code: {
           display_name: 'Use Source Code',
