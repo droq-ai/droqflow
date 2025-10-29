@@ -10,6 +10,7 @@ import useFlowsManagerStore from "@/stores/flowsManagerStore";
 import type { APIClassType, InputFieldType } from "@/types/api";
 import type { AllNodeType } from "@/types/flow";
 import { mutateTemplate } from "../helpers/mutate-template";
+import { getOutputsFromRules, getOutputsForDroqType, getInputsFromCount } from "@/utils/droqToLangflowAdapter";
 
 const DEBOUNCE_TIME_1_SECOND = 1000;
 
@@ -110,6 +111,114 @@ const useHandleOnNewValue = ({
       Object.entries(changes).forEach(([key, value]) => {
         if (value !== undefined) parameter[key] = value;
       });
+
+      // For Split Stream: Regenerate outputs dynamically when rules change
+      // Check by field name 'rules' (specific to Split Stream component)
+      const isSplitStream = name === 'rules' || 
+                            node.display_name === 'Split Stream' || 
+                            node.type?.toLowerCase().includes('split') ||
+                            node.base_classes?.some((cls: string) => cls.toLowerCase().includes('split'));
+      
+      if (isSplitStream && name === 'rules') {
+        try {
+          const newRulesValue = changes.value !== undefined ? changes.value : parameter.value;
+          console.log('🔄 Rules changed, regenerating outputs. New rules value:', newRulesValue);
+          
+          const newOutputs = getOutputsFromRules(newRulesValue);
+          console.log('📊 Generated outputs:', newOutputs);
+          
+          // Always regenerate outputs based on current rules
+          if (newOutputs && newOutputs.length > 0) {
+            // Set new outputs directly - this will create N outputs for N rules
+            newNode.outputs = newOutputs;
+            console.log(`✅ Regenerated ${newOutputs.length} outputs from ${newOutputs.length} rules for Split Stream node`);
+          } else {
+            // If rules are empty or invalid, use default outputs
+            const defaultOutputs = getOutputsForDroqType('split');
+            newNode.outputs = defaultOutputs;
+            console.log(`⚠️ No valid rules found, using ${defaultOutputs.length} default outputs`);
+          }
+          
+          // Update node internals immediately to refresh handle positions
+          // The outputs will be saved when updateNodeState(newNode) is called at the end
+          setTimeout(() => {
+            updateNodeInternals(nodeId);
+          }, 100);
+        } catch (e) {
+          console.error('❌ Failed to regenerate outputs from rules:', e);
+        }
+      }
+
+      // For Compute: Toggle between docker_image and source_code based on use_source_code
+      const isCompute = name === 'use_source_code' ||
+                        node.display_name === 'Compute' || 
+                        node.type?.toLowerCase().includes('compute');
+      
+      if (isCompute && name === 'use_source_code') {
+        try {
+          const useSourceCode = changes.value !== undefined ? changes.value : parameter.value;
+          console.log('🔄 Use source code changed, updating docker_image and source_code visibility. Use source code:', useSourceCode);
+          
+          // Update docker_image visibility and required state
+          if (newNode.template.docker_image) {
+            newNode.template.docker_image.show = !useSourceCode;
+            newNode.template.docker_image.required = !useSourceCode;
+          }
+          
+          // Update source_code visibility and required state
+          if (newNode.template.source_code) {
+            newNode.template.source_code.show = useSourceCode;
+            newNode.template.source_code.required = useSourceCode;
+          }
+          
+          console.log(`✅ Updated field visibility: docker_image=${!useSourceCode}, source_code=${useSourceCode}`);
+          
+          // Update node internals to refresh UI
+          setTimeout(() => {
+            updateNodeInternals(nodeId);
+          }, 100);
+        } catch (e) {
+          console.error('❌ Failed to update source code toggle:', e);
+        }
+      }
+
+      // For Merge Stream: Regenerate input fields dynamically when input_count changes
+      const isMergeStream = name === 'input_count' || 
+                            node.display_name === 'Merge Stream' || 
+                            node.type?.toLowerCase().includes('merge') ||
+                            node.base_classes?.some((cls: string) => cls.toLowerCase().includes('merge'));
+      
+      if (isMergeStream && name === 'input_count') {
+        try {
+          const newInputCount = changes.value !== undefined ? changes.value : parameter.value;
+          console.log('🔄 Input count changed, regenerating input fields. New count:', newInputCount);
+          
+          const newInputFields = getInputsFromCount(newInputCount);
+          console.log('📊 Generated input fields:', Object.keys(newInputFields));
+          
+          // Update template with new input fields
+          // First, remove old input fields (input1, input2, etc.)
+          Object.keys(newNode.template).forEach((key) => {
+            if (key.startsWith('input') && key !== 'input_count') {
+              delete newNode.template[key];
+            }
+          });
+          
+          // Add new input fields based on count
+          Object.entries(newInputFields).forEach(([key, field]) => {
+            newNode.template[key] = field;
+          });
+          
+          console.log(`✅ Regenerated ${Object.keys(newInputFields).length} input fields for Merge Stream node`);
+          
+          // Update node internals immediately to refresh input handle positions
+          setTimeout(() => {
+            updateNodeInternals(nodeId);
+          }, 100);
+        } catch (e) {
+          console.error('❌ Failed to regenerate input fields from count:', e);
+        }
+      }
 
       const shouldUpdate = parameter.real_time_refresh;
 

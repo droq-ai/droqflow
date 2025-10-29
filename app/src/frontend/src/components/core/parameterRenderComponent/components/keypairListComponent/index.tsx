@@ -9,6 +9,7 @@ import {
 } from "@/utils/reactflowUtils";
 import { cn } from "@/utils/utils";
 import IconComponent from "../../../../common/genericIconComponent";
+import InputGlobalComponent from "../inputGlobalComponent";
 
 const KeypairListComponent = ({
   value,
@@ -17,6 +18,11 @@ const KeypairListComponent = ({
   editNode = false,
   isList = true,
   id,
+  name = "",
+  display_name = "",
+  nodeClass,
+  handleNodeClass,
+  nodeId,
 }) => {
   const getTestId = (prefix, index) =>
     `${editNode ? "editNode" : ""}${prefix}${index}`;
@@ -54,14 +60,28 @@ const KeypairListComponent = ({
     handleNewValue(newValue);
   };
 
-  const handleChangeValue = (event, idx) => {
+  const handleChangeValue = (newValue, idx, loadFromDb = false) => {
     const key = Object.keys(values[idx])[0];
-    const updatedObj = { [key]: event.target.value };
+    // Handle both event (from regular Input) and direct value (from InputGlobalComponent)
+    const valueToSet = typeof newValue === 'string' ? newValue : (newValue?.value !== undefined ? newValue.value : newValue);
+    const updatedObj = { [key]: valueToSet };
 
-    const newValue = cloneDeep(values);
-    newValue[idx] = updatedObj;
+    const updatedValues = cloneDeep(values);
+    updatedValues[idx] = updatedObj;
 
-    handleNewValue(newValue);
+    handleNewValue(updatedValues);
+  };
+
+  // Handler for InputGlobalComponent value changes
+  const handleGlobalVariableValueChange = (idx) => (changes) => {
+    const key = Object.keys(values[idx])[0];
+    const valueToSet = changes.value !== undefined ? changes.value : values[idx][key];
+    const updatedObj = { [key]: valueToSet };
+
+    const updatedValues = cloneDeep(values);
+    updatedValues[idx] = updatedObj;
+
+    handleNewValue(updatedValues);
   };
 
   const addNewKeyValuePair = () => {
@@ -121,32 +141,54 @@ const KeypairListComponent = ({
   };
 
   const renderKeyValuePair = (obj, index) =>
-    Object.keys(obj).map((key, idx) => (
-      <div key={idx} className="flex w-full items-center gap-2">
-        <Input
-          data-testid={getTestId("keypair", index)}
-          id={getTestId("keypair", index)}
-          type="text"
-          value={key.trim()}
-          className={getInputClassName(editNode, duplicateKey)}
-          placeholder="Type key..."
-          onChange={(event) => handleChangeKey(event, index)}
-        />
-        <Input
-          data-testid={getTestId("keypair", index + 100)}
-          id={getTestId("keypair", index + 100)}
-          type="text"
-          disabled={disabled}
-          value={obj[key]}
-          className={editNode ? "input-edit-node" : ""}
-          placeholder="Type a value..."
-          onChange={(event) => handleChangeValue(event, index)}
-        />
-        <div className="hit-area-icon">
-          {isList && renderActionButton(index)}
+    Object.keys(obj).map((key, idx) => {
+      const valueFieldId = `${id}_value_${index}`;
+      const isParametersField = name === 'parameters';
+      
+      return (
+        <div key={idx} className="flex w-full items-center gap-2">
+          <Input
+            data-testid={getTestId("keypair", index)}
+            id={getTestId("keypair", index)}
+            type="text"
+            value={key.trim()}
+            className={getInputClassName(editNode, duplicateKey)}
+            placeholder="Type key..."
+            onChange={(event) => handleChangeKey(event, index)}
+          />
+          {isParametersField ? (
+            // Use InputGlobalComponent for parameters to support Langflow variables
+            <InputGlobalComponent
+              display_name={`${display_name || name} Value ${index + 1}`}
+              disabled={disabled}
+              handleOnNewValue={handleGlobalVariableValueChange(index)}
+              value={obj[key] || ''}
+              id={valueFieldId}
+              load_from_db={false}
+              password={false}
+              editNode={editNode}
+              placeholder="Type a value or select variable..."
+              isToolMode={false}
+            />
+          ) : (
+            // Regular Input for other dict fields
+            <Input
+              data-testid={getTestId("keypair", index + 100)}
+              id={getTestId("keypair", index + 100)}
+              type="text"
+              disabled={disabled}
+              value={obj[key]}
+              className={editNode ? "input-edit-node" : ""}
+              placeholder="Type a value..."
+              onChange={(event) => handleChangeValue(event.target.value, index)}
+            />
+          )}
+          <div className="hit-area-icon">
+            {isList && renderActionButton(index)}
+          </div>
         </div>
-      </div>
-    ));
+      );
+    });
 
   return (
     <div

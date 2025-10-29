@@ -22,6 +22,7 @@ import {
 } from "@xyflow/react";
 import { cloneDeep } from "lodash";
 import ShortUniqueId from "short-unique-id";
+import { validateRulesJSON } from "@/utils/droqToLangflowAdapter";
 import {
   getLeftHandleId,
   getRightHandleId,
@@ -679,6 +680,17 @@ export function validateNode(node: AllNodeType, edges: Edge[]): Array<string> {
             t,
           )}) field must not be empty.`,
         );
+    } else if (
+      t === "rules" &&
+      (displayName === "Split Stream" || type?.includes("Split"))
+    ) {
+      // Validate rules JSON for Split Stream component
+      const validationError = validateRulesJSON(template[t].value);
+      if (validationError) {
+        errors.push(
+          `${displayName || type} (Rules): ${validationError}`,
+        );
+      }
     }
     return errors;
   }, [] as string[]);

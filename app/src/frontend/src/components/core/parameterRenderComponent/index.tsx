@@ -84,6 +84,8 @@ export function ParameterRenderComponent({
           return (
             <InputListComponent
               {...baseInputProps}
+              name={name}
+              display_name={templateData.display_name ?? ""}
               componentName={name}
               id={`inputlist_${id}`}
               listAddLabel={templateData?.list_add_label}
@@ -131,6 +133,8 @@ export function ParameterRenderComponent({
         return (
           <KeypairListComponent
             {...baseInputProps}
+            name={name}
+            display_name={templateData.display_name ?? ""}
             isList={templateData.list ?? false}
             id={`keypair_${id}`}
           />
