@@ -383,7 +383,7 @@ class DroqWorkflowBuilder:
         """Generate infrastructure manifests (NATS, Redis, Zipkin, Dapr Dashboard, Loki, Alloy, Grafana)"""
         manifests = []
         
-        # Dapr Dashboard ServiceAccount and RBAC
+        # Dapr Dashboard ServiceAccount and RBAC (cluster-wide read)
         dashboard_serviceaccount = {
             "apiVersion": "v1",
             "kind": "ServiceAccount",
@@ -392,40 +392,23 @@ class DroqWorkflowBuilder:
                 "namespace": self.workflow_config.namespace
             }
         }
-        
-        dashboard_role = {
+        # ClusterRole with read across namespaces for core, apps, and Dapr CRDs
+        dashboard_clusterrole = {
             "apiVersion": "rbac.authorization.k8s.io/v1",
-            "kind": "Role",
-            "metadata": {
-                "name": "dapr-dashboard",
-                "namespace": self.workflow_config.namespace
-            },
+            "kind": "ClusterRole",
+            "metadata": {"name": "dapr-dashboard-reader"},
             "rules": [
-                {
-                    "apiGroups": [""],
-                    "resources": ["*"],
-                    "verbs": ["get", "list", "watch"]
-                }
+                {"apiGroups": [""], "resources": ["pods", "services", "endpoints", "namespaces"], "verbs": ["get", "list", "watch"]},
+                {"apiGroups": ["apps"], "resources": ["deployments", "replicasets"], "verbs": ["get", "list", "watch"]},
+                {"apiGroups": ["dapr.io"], "resources": ["components", "configurations", "subscriptions"], "verbs": ["get", "list", "watch"]}
             ]
         }
-        
-        dashboard_rolebinding = {
+        dashboard_clusterrolebinding = {
             "apiVersion": "rbac.authorization.k8s.io/v1",
-            "kind": "RoleBinding",
-            "metadata": {
-                "name": "dapr-dashboard",
-                "namespace": self.workflow_config.namespace
-            },
-            "roleRef": {
-                "apiGroup": "rbac.authorization.k8s.io",
-                "kind": "Role",
-                "name": "dapr-dashboard"
-            },
-            "subjects": [{
-                "kind": "ServiceAccount",
-                "name": "dapr-dashboard",
-                "namespace": self.workflow_config.namespace
-            }]
+            "kind": "ClusterRoleBinding",
+            "metadata": {"name": f"dapr-dashboard-reader-{self.workflow_config.namespace}"},
+            "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "dapr-dashboard-reader"},
+            "subjects": [{"kind": "ServiceAccount", "name": "dapr-dashboard", "namespace": self.workflow_config.namespace}]
         }
         
         # NATS Server
@@ -582,7 +565,8 @@ class DroqWorkflowBuilder:
                             "image": "daprio/dashboard:latest",
                             "ports": [{"containerPort": 8080}],
                             "env": [
-                                {"name": "KUBERNETES_NAMESPACE", "value": self.workflow_config.namespace}
+                                {"name": "KUBERNETES_NAMESPACE", "value": self.workflow_config.namespace},
+                                {"name": "DAPR_CONTROLPLANE_NAMESPACE", "value": "dapr-system"}
                             ],
                             "resources": {
                                 "requests": {"memory": "128Mi", "cpu": "100m"},
@@ -991,7 +975,7 @@ loki.source.kubernetes "pods" {{
         }
         
         manifests.extend([
-            dashboard_serviceaccount, dashboard_role, dashboard_rolebinding,
+            dashboard_serviceaccount, dashboard_clusterrole, dashboard_clusterrolebinding,
             alloy_serviceaccount, alloy_clusterrole, alloy_clusterrolebinding,
             nats_deployment, nats_service, 
             redis_deployment, redis_service, 
