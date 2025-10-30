@@ -87,11 +87,26 @@ def build_workflow(flow_file: str):
     print(f"📁 Location: {builder.artifacts_dir}")
 
 
+def _discover_artifacts_dir() -> Path:
+    base = Path("artifacts")
+    if not base.exists():
+        return base / "__not_found__"
+    # Prefer a subdirectory that contains scripts/manage.sh
+    candidates = [p for p in base.iterdir() if p.is_dir()]
+    for p in candidates:
+        if (p / "scripts" / "manage.sh").exists():
+            return p
+    # Fallback to newest directory that at least exists
+    if candidates:
+        return max(candidates, key=lambda p: p.stat().st_mtime)
+    return base / "__not_found__"
+
+
 def deploy_workflow():
     """Deploy workflow to Kubernetes"""
     print("🚀 Deploying workflow to Kubernetes...")
     
-    artifacts_dir = Path("artifacts/droq_stream_workflow")
+    artifacts_dir = _discover_artifacts_dir()
     if not artifacts_dir.exists():
         print("❌ Error: No workflow artifacts found. Run 'build' first.")
         sys.exit(1)
@@ -110,7 +125,7 @@ def start_workflow():
     """Start the workflow"""
     print("▶️  Starting workflow...")
     
-    artifacts_dir = Path("artifacts/droq_stream_workflow")
+    artifacts_dir = _discover_artifacts_dir()
     script_path = artifacts_dir / "scripts" / "manage.sh"
     
     # Change to scripts directory before running
@@ -130,7 +145,7 @@ def stop_workflow():
     """Stop the workflow"""
     print("⏹️  Stopping workflow...")
     
-    artifacts_dir = Path("artifacts/droq_stream_workflow")
+    artifacts_dir = _discover_artifacts_dir()
     script_path = artifacts_dir / "scripts" / "manage.sh"
     
     import subprocess
@@ -141,9 +156,13 @@ def stop_workflow():
 def check_status():
     """Check workflow status"""
     print("📊 Checking workflow status...")
-    
+    artifacts_dir = _discover_artifacts_dir()
+    script_path = artifacts_dir / "scripts" / "manage.sh"
+    if not script_path.exists():
+        print("❌ Error: Deployment script not found.")
+        sys.exit(1)
     import subprocess
-    result = subprocess.run(['kubectl', 'get', 'pods', '-n', 'droq-workflow'])
+    result = subprocess.run(['bash', str(script_path), 'status'])
     sys.exit(result.returncode)
 
 
@@ -151,7 +170,7 @@ def view_logs():
     """View workflow logs"""
     print("📋 Viewing workflow logs...")
     
-    artifacts_dir = Path("artifacts/droq_stream_workflow")
+    artifacts_dir = _discover_artifacts_dir()
     script_path = artifacts_dir / "scripts" / "manage.sh"
     
     import subprocess
@@ -161,9 +180,27 @@ def view_logs():
 
 def clean_artifacts():
     """Clean up workflow artifacts"""
-    import shutil
+    import shutil, subprocess, re
     artifacts_dir = Path("artifacts")
-    
+    # Try to discover namespace from generated scripts
+    ns = None
+    discovered = _discover_artifacts_dir()
+    manage_sh = discovered / "scripts" / "manage.sh"
+    if manage_sh.exists():
+        try:
+            content = manage_sh.read_text()
+            m = re.search(r"^NAMESPACE=\"?\$\{?DROQ_NAMESPACE:?-(.*?)\}?\"?", content, re.M)
+            if m:
+                ns = m.group(1)
+        except Exception:
+            ns = None
+    # Fallback common namespace
+    for candidate in [ns, "droq-workflow"]:
+        if candidate:
+            try:
+                subprocess.run(["kubectl", "delete", "namespace", candidate, "--ignore-not-found"], check=False)
+            except Exception:
+                pass
     if artifacts_dir.exists():
         shutil.rmtree(artifacts_dir)
         print("🧹 Cleaned up workflow artifacts.")
