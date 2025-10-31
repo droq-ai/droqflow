@@ -1,4 +1,4 @@
-# Deflow - Decentralized Flow Workflow Builder
+# DroqFlow - Decentralized Agentic Workflow Engine
 
 Deflow automatically generates Kubernetes deployments from `flow.yml` configuration files for stream-first architectures.
 
