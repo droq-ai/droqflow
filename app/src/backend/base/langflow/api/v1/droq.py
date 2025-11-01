@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+import os
+import sys
+from typing import Annotated, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from lfx.log import logger
+
+# Add SDK to path for imports
+# SDK is at /app/sdk in the container
+_sdk_path = "/app/sdk"
+if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
+    sys.path.insert(0, _sdk_path)
 
 from langflow.api.utils import CurrentActiveUser, DbSession
 from langflow.services.database.models.flow.model import Flow, FlowRead
 from langflow.services.database.service import DatabaseService
-from langflow.services.deps import get_database_service, get_settings_service
 from langflow.services.droq.schema import (
     ConvertRequest,
     ConvertResponse,
@@ -213,4 +221,145 @@ async def health_check() -> dict[str, str]:
         Health status
     """
     return {"status": "healthy", "service": "droq"}
+
+
+def _get_logs_client():
+    """Get Loki logs client instance."""
+    # Ensure SDK path is in sys.path (defensive check)
+    _sdk_path = "/app/sdk"
+    if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
+        sys.path.insert(0, _sdk_path)
+    
+    from sdk.api.loki import LokiLogsClient
+    
+    loki_url = os.getenv("LOKI_URL", "http://localhost:3100")
+    namespace = os.getenv("DROQ_NAMESPACE", "droq-workflow")
+    return LokiLogsClient(base_url=loki_url, namespace=namespace)
+
+
+def _get_health_client():
+    """Get Kubernetes health client instance."""
+    # Ensure SDK path is in sys.path (defensive check)
+    _sdk_path = "/app/sdk"
+    if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
+        sys.path.insert(0, _sdk_path)
+    
+    from sdk.api.k8s import K8sHealthClient
+    
+    namespace = os.getenv("DROQ_NAMESPACE", "droq-workflow")
+    return K8sHealthClient(namespace=namespace)
+
+
+@router.get("/workflows/{workflow_name}/status")
+async def get_workflow_status_with_logs(
+    workflow_name: str,
+    user_id: Annotated[str, Query(description="User ID")],
+    current_user: CurrentActiveUser,
+    limit: Annotated[int, Query(description="Number of log entries per agent", ge=1, le=100)] = 10,
+    since: Annotated[str, Query(description="Time range for logs (e.g., '15m', '1h')")] = "30m",
+) -> dict:
+    """
+    Get health status and latest logs for all pods in a workflow.
+    
+    Returns both health and logs in a single response for efficiency.
+    
+    Args:
+        workflow_name: Name of the workflow
+        user_id: User ID (should match current_user.id)
+        current_user: Current authenticated user
+        limit: Number of latest log entries per agent
+        since: Time range for logs (e.g., '15m', '1h', '2h')
+    
+    Returns:
+        Combined health and logs data for all agents
+    """
+    try:
+        # Verify user access
+        if str(current_user.id) != user_id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        
+        # Initialize clients
+        logs_client = _get_logs_client()
+        health_client = _get_health_client()
+        
+        # Get health status for all agents
+        workflow_health = health_client.get_workflow_health(user_id, workflow_name)
+        
+        # Get logs for each agent
+        result = {
+            "workflow_name": workflow_name,
+            "user_id": user_id,
+            "agents": {},
+            "summary": {
+                "total_agents": len(workflow_health),
+                "healthy": sum(1 for h in workflow_health.values() if h.overall_status == "healthy"),
+                "degraded": sum(1 for h in workflow_health.values() if h.overall_status == "degraded"),
+                "unhealthy": sum(1 for h in workflow_health.values() if h.overall_status == "unhealthy"),
+            }
+        }
+        
+        # Combine health and logs for each agent
+        # Ensure SDK path is in sys.path (defensive check)
+        _sdk_path = "/app/sdk"
+        if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
+            sys.path.insert(0, _sdk_path)
+        
+        from sdk.api.interfaces import LogsQuery
+        
+        for agent_name, agent_health in workflow_health.items():
+            agent_data = {
+                "health": {
+                    "status": agent_health.overall_status,
+                    "pods": [
+                        {
+                            "name": pod.pod_name,
+                            "phase": pod.phase,
+                            "ready": pod.ready,
+                            "ready_containers": pod.ready_containers,
+                            "total_containers": pod.total_containers,
+                            "restarts": pod.restarts,
+                            "age_seconds": pod.age_seconds,
+                        }
+                        for pod in agent_health.pods
+                    ]
+                },
+                "logs": {}
+            }
+            
+            # Get logs for each container in this agent
+            containers = logs_client.list_containers(user_id, workflow_name, agent_name)
+            for container in containers:
+                try:
+                    query = LogsQuery(
+                        user_id=user_id,
+                        workflow_name=workflow_name,
+                        agent_name=agent_name,
+                        container=container,
+                        since=since,
+                        limit=limit
+                    )
+                    logs = logs_client.query(query)
+                    
+                    agent_data["logs"][container] = [
+                        {
+                            "timestamp": entry.ts,
+                            "line": entry.line,
+                            "pod": entry.pod,
+                            "container": entry.container,
+                        }
+                        for entry in logs
+                    ]
+                except Exception as e:
+                    logger.warning(f"Failed to get logs for {agent_name}/{container}: {e}")
+                    agent_data["logs"][container] = []
+            
+            result["agents"][agent_name] = agent_data
+        
+        return JSONResponse(content=result)
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error getting workflow status with logs: {e}")
+        raise HTTPException(status_code=500, detail=f"Error retrieving workflow status: {str(e)}")
 

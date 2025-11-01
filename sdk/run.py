@@ -179,33 +179,104 @@ def view_logs():
 
 
 def clean_artifacts():
-    """Clean up workflow artifacts"""
+    """Clean up workflow artifacts and Docker images"""
     import shutil, subprocess, re
+    import yaml
+    
     artifacts_dir = Path("artifacts")
+    discovered = _discover_artifacts_dir()
+    
+    # Collect images to remove
+    images_to_remove = []
+    
+    # Extract workflow name and compute agent images from artifacts
+    if discovered.exists():
+        manage_sh = discovered / "scripts" / "manage.sh"
+        if manage_sh.exists():
+            try:
+                content = manage_sh.read_text()
+                # Extract workflow name
+                m = re.search(r'WORKFLOW_NAME="(.*?)"', content)
+                if m:
+                    workflow_name = m.group(1)
+                    # Orchestrator image is workflow-specific
+                    images_to_remove.append(f"droq-{workflow_name}-orchestrator:latest")
+            except Exception:
+                pass
+        
+        # Extract compute agent images from compute-agents.yaml
+        compute_manifest = discovered / "k8s" / "compute-agents.yaml"
+        if compute_manifest.exists():
+            try:
+                with open(compute_manifest, 'r') as f:
+                    manifests = list(yaml.safe_load_all(f))
+                    for manifest in manifests:
+                        if manifest and manifest.get('kind') == 'Deployment':
+                            spec = manifest.get('spec', {})
+                            template = spec.get('template', {})
+                            containers = template.get('spec', {}).get('containers', [])
+                            for container in containers:
+                                image = container.get('image', '')
+                                # Only include compute agent images (droq-{name}:latest format)
+                                if image.startswith('droq-') and image.endswith(':latest'):
+                                    # Exclude shared images
+                                    if image not in ['droq-source:latest', 'droq-sink:latest', 'droq-operators:latest']:
+                                        images_to_remove.append(image)
+            except Exception as e:
+                # If parsing fails, continue without removing compute images
+                pass
+    
+    # Remove Docker images
+    if images_to_remove:
+        print("🐳 Removing workflow Docker images...")
+        for image in set(images_to_remove):  # Use set to remove duplicates
+            try:
+                result = subprocess.run(
+                    ["docker", "rmi", image],
+                    capture_output=True,
+                    text=True
+                )
+                if result.returncode == 0:
+                    print(f"   ✓ Removed {image}")
+                elif "No such image" in result.stderr:
+                    print(f"   - {image} (not found)")
+                else:
+                    print(f"   ⚠️  {image} ({result.stderr.strip()})")
+            except Exception as e:
+                print(f"   ⚠️  Failed to remove {image}: {e}")
+    else:
+        print("ℹ️  No workflow-specific Docker images found to remove.")
+    
     # Try to discover namespace from generated scripts
     ns = None
-    discovered = _discover_artifacts_dir()
-    manage_sh = discovered / "scripts" / "manage.sh"
-    if manage_sh.exists():
-        try:
-            content = manage_sh.read_text()
-            m = re.search(r"^NAMESPACE=\"?\$\{?DROQ_NAMESPACE:?-(.*?)\}?\"?", content, re.M)
-            if m:
-                ns = m.group(1)
-        except Exception:
-            ns = None
-    # Fallback common namespace
+    if discovered.exists():
+        manage_sh = discovered / "scripts" / "manage.sh"
+        if manage_sh.exists():
+            try:
+                content = manage_sh.read_text()
+                m = re.search(r"^NAMESPACE=\"?\$\{?DROQ_NAMESPACE:?-(.*?)\}?\"?", content, re.M)
+                if m:
+                    ns = m.group(1)
+            except Exception:
+                ns = None
+    
+    # Delete Kubernetes namespace
     for candidate in [ns, "droq-workflow"]:
         if candidate:
             try:
                 subprocess.run(["kubectl", "delete", "namespace", candidate, "--ignore-not-found"], check=False)
+                print(f"🗑️  Deleted namespace: {candidate}")
             except Exception:
                 pass
+    
+    # Remove artifacts directory
     if artifacts_dir.exists():
         shutil.rmtree(artifacts_dir)
         print("🧹 Cleaned up workflow artifacts.")
     else:
         print("✅ No artifacts to clean.")
+    
+    print("✅ Cleanup complete!")
 
 
 if __name__ == '__main__':

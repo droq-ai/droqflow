@@ -112,6 +112,45 @@ class DroqWorkflowBuilder:
         """Sanitize agent name for Kubernetes compatibility"""
         return name.replace('_', '-')
     
+    def _resolve_agent_directory(self, agent_dir_name: str) -> str:
+        """Dynamically resolve the actual agent directory name.
+        
+        Tries multiple strategies:
+        1. Exact match with directory name
+        2. Check filesystem for existing directories
+        3. Common abbreviation patterns
+        4. Fallback to sanitized name
+        """
+        agents_base = Path("agents")
+        
+        # Strategy 1: Check if exact name exists
+        if (agents_base / agent_dir_name).exists():
+            return agent_dir_name
+        
+        # Strategy 2: Search for matching directories in agents/
+        if agents_base.exists():
+            # Try to find directory that matches agent name patterns
+            for candidate_dir in agents_base.iterdir():
+                if not candidate_dir.is_dir():
+                    continue
+                dir_name = candidate_dir.name.lower()
+                # Check if agent name starts with directory name or vice versa
+                # This catches cases like "multiply" -> "mul", "modulo" -> "mod"
+                if (dir_name.startswith(agent_dir_name[:3]) or 
+                    agent_dir_name.startswith(dir_name[:3])):
+                    # Verify it's a compute agent directory (has Dockerfile)
+                    if (candidate_dir / "Dockerfile").exists():
+                        return candidate_dir.name
+        
+        # Strategy 3: Try common abbreviation patterns (first 3 chars)
+        if len(agent_dir_name) > 3:
+            abbrev = agent_dir_name[:3]
+            if (agents_base / abbrev).exists() and (agents_base / abbrev / "Dockerfile").exists():
+                return abbrev
+        
+        # Strategy 4: Fallback - sanitize and return (let build fail if wrong)
+        return agent_dir_name.replace('_', '-')
+    
     def _parse_agent_node(self, node: Dict[str, Any]) -> AgentConfig:
         """Parse a single agent node from flow.yml"""
         name = node['name']
@@ -150,6 +189,50 @@ class DroqWorkflowBuilder:
         
         # Extract other configurations
         source_code = node.get('source_code', {})
+        
+        # Fix source_code paths dynamically based on agent type
+        if source_code:
+            source_path = source_code.get('path', '')
+            dockerfile = source_code.get('docker', {}).get('dockerfile', '')
+            
+            # Fix compute agents - resolve from placeholder to actual directory
+            if agent_type == 'compute':
+                if 'compute' in source_path or 'compute' in dockerfile:
+                    # Derive directory name from agent operation or name
+                    agent_dir_name = operation.lower() if operation else name.lower()
+                    agent_dir = self._resolve_agent_directory(agent_dir_name)
+                    
+                    source_code = {
+                        "path": f"./agents/{agent_dir}",
+                        "type": "local",
+                        "docker": {
+                            "type": "file",
+                            "dockerfile": f"./agents/{agent_dir}/Dockerfile"
+                        }
+                    }
+            
+            # Fix operators - ensure they all resolve to sdk/operators
+            elif agent_type in ['condition', 'merge', 'split']:
+                # Check if path is missing, incorrect, or doesn't point to sdk/operators
+                # Normalize path for comparison (remove ./ and /)
+                normalized_path = source_path.replace('./', '').replace('/', '')
+                is_correct_path = (normalized_path == 'sdkoperators' or 
+                                 source_path.endswith('sdk/operators') or
+                                 source_path == 'sdk/operators')
+                
+                if not source_path or not is_correct_path:
+                    # Verify sdk/operators exists
+                    operators_path = Path("sdk/operators/Dockerfile")
+                    if operators_path.exists():
+                        source_code = {
+                            "path": "./sdk/operators",
+                            "type": "local",
+                            "docker": {
+                                "type": "file",
+                                "dockerfile": "./sdk/operators/Dockerfile"
+                            }
+                        }
+        
         config = node.get('config', {})
         dependencies = node.get('dependencies', {})
         
@@ -371,7 +454,8 @@ class DroqWorkflowBuilder:
                 "name": self.workflow_config.namespace,
                 "labels": {
                     "app": self.workflow_config.name,
-                    "version": self.workflow_config.version
+                    "version": self.workflow_config.version,
+                    "dapr.io/enabled": "true"  # Enable Dapr sidecar injection for this namespace
                 }
             }
         }
@@ -681,8 +765,13 @@ limits_config:
                 "namespace": self.workflow_config.namespace
             },
             "spec": {
+                "type": "NodePort",
                 "selector": {"app": "loki"},
-                "ports": [{"port": 3100, "targetPort": 3100}]
+                "ports": [{
+                    "port": 3100,
+                    "targetPort": 3100,
+                    "nodePort": 30310
+                }]
             }
         }
         
@@ -1127,7 +1216,12 @@ monitor_port: 8222
                     "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
                     "template": {
                         "metadata": {
-                            "labels": {"app": f"droq-{sanitized_name}"},
+                        "labels": {
+                            "app": f"droq-{sanitized_name}",
+                            "droq.workflows/name": self.workflow_config.name,
+                            "droq.agents/name": sanitized_name,
+                            "droq.agents/type": source.type,
+                        },
                             "annotations": {
                                 "dapr.io/enabled": "true",
                                 "dapr.io/app-id": f"droq-{sanitized_name}",
@@ -1203,7 +1297,12 @@ monitor_port: 8222
                     "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
                     "template": {
                         "metadata": {
-                            "labels": {"app": f"droq-{sanitized_name}"},
+                        "labels": {
+                            "app": f"droq-{sanitized_name}",
+                            "droq.workflows/name": self.workflow_config.name,
+                            "droq.agents/name": sanitized_name,
+                            "droq.agents/type": compute.type,
+                        },
                             "annotations": {
                                 "dapr.io/enabled": "true",
                                 "dapr.io/app-id": f"droq-{sanitized_name}",
@@ -1215,7 +1314,7 @@ monitor_port: 8222
                         "spec": {
                             "containers": [{
                                 "name": sanitized_name,
-                                "image": f"droq-agent-{compute.operation}:latest",
+                                "image": f"droq-{sanitized_name}:latest",
                                 "imagePullPolicy": "IfNotPresent",
                                 "ports": [{"containerPort": 8000 + i}],
                                 "env": [
@@ -1276,7 +1375,12 @@ monitor_port: 8222
                     "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
                     "template": {
                         "metadata": {
-                            "labels": {"app": f"droq-{sanitized_name}"},
+                        "labels": {
+                            "app": f"droq-{sanitized_name}",
+                            "droq.workflows/name": self.workflow_config.name,
+                            "droq.agents/name": sanitized_name,
+                            "droq.agents/type": sink.type,
+                        },
                             "annotations": {
                                 "dapr.io/enabled": "true",
                                 "dapr.io/app-id": f"droq-{sanitized_name}",
@@ -1349,7 +1453,12 @@ monitor_port: 8222
                     "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
                     "template": {
                         "metadata": {
-                            "labels": {"app": f"droq-{sanitized_name}"},
+                        "labels": {
+                            "app": f"droq-{sanitized_name}",
+                            "droq.workflows/name": self.workflow_config.name,
+                            "droq.agents/name": sanitized_name,
+                            "droq.agents/type": operator.type,
+                        },
                             "annotations": {
                                 "dapr.io/enabled": "true",
                                 "dapr.io/app-id": f"droq-{sanitized_name}",
@@ -1586,32 +1695,52 @@ echo "🐳 Building Docker Images for {self.workflow_config.name} Workflow..."
         for source in sources:
             sanitized_name = self._sanitize_name(source.name)
             build_script += f"""
+if docker image inspect droq-source:latest >/dev/null 2>&1; then
+    echo "✓ droq-source:latest already exists, skipping build"
+else
 echo "📡 Building {source.name} agent image..."
-docker build --no-cache -t droq-source:latest -f {source.source_code['docker']['dockerfile']} .
+    docker build --no-cache -t droq-source:latest -f {source.source_code['docker']['dockerfile']} .
+fi
 """
         
         computes = [a for a in self.workflow_config.agents if a.type == 'compute']
         for compute in computes:
             sanitized_name = self._sanitize_name(compute.name)
             build_script += f"""
+if docker image inspect droq-{sanitized_name}:latest >/dev/null 2>&1; then
+    echo "✓ droq-{sanitized_name}:latest already exists, skipping build"
+else
 echo "🧮 Building {compute.name} agent image..."
-docker build --no-cache -t droq-{sanitized_name}:latest -f {compute.source_code['docker']['dockerfile']} .
+    docker build --no-cache -t droq-{sanitized_name}:latest -f {compute.source_code['docker']['dockerfile']} .
+fi
 """
         
         sinks = [a for a in self.workflow_config.agents if a.type == 'stream-sink']
         for sink in sinks:
             sanitized_name = self._sanitize_name(sink.name)
             build_script += f"""
+if docker image inspect droq-sink:latest >/dev/null 2>&1; then
+    echo "✓ droq-sink:latest already exists, skipping build"
+else
 echo "📤 Building {sink.name} agent image..."
-docker build --no-cache -t droq-sink:latest -f {sink.source_code['docker']['dockerfile']} .
+    docker build --no-cache -t droq-sink:latest -f {sink.source_code['docker']['dockerfile']} .
+fi
 """
         
         build_script += f"""
+if docker image inspect droq-operators:latest >/dev/null 2>&1; then
+    echo "✓ droq-operators:latest already exists, skipping build"
+else
 echo "⚙️ Building operators image..."
-docker build --no-cache -t droq-operators:latest -f sdk/operators/Dockerfile .
+    docker build --no-cache -t droq-operators:latest -f sdk/operators/Dockerfile .
+fi
 
+if docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
+    echo "✓ droq-{self.workflow_config.name}-orchestrator:latest already exists, skipping build"
+else
 echo "🎯 Building workflow orchestrator image..."
-docker build --no-cache -t droq-{self.workflow_config.name}-orchestrator:latest -f docker/Dockerfile.workflow-orchestrator .
+    docker build --no-cache -t droq-{self.workflow_config.name}-orchestrator:latest -f docker/Dockerfile.workflow-orchestrator .
+fi
 
 echo "✅ All Docker images built successfully!"
 """
@@ -1795,19 +1924,61 @@ PF_DIR="$SCRIPT_DIR/.pf"
 case "$1" in
     "start")
         echo "🚀 Starting {self.workflow_config.name} workflow..."
+        
+        # Check kubectl connectivity and fix context if needed
+        echo "🔍 Checking Kubernetes connectivity..."
+        if ! kubectl cluster-info &>/dev/null; then
+            echo "⚠️  Current kubectl context is not accessible. Trying to find available cluster..."
+            # Try docker-desktop first (most common)
+            if kubectl --context=docker-desktop cluster-info &>/dev/null 2>&1; then
+                echo "✅ Switching to docker-desktop context..."
+                kubectl config use-context docker-desktop
+            # Try other kind clusters
+            elif command -v kind >/dev/null 2>&1; then
+                KIND_CLUSTERS=$(kind get clusters 2>/dev/null || echo "")
+                if [ -n "$KIND_CLUSTERS" ]; then
+                    FIRST_CLUSTER=$(echo "$KIND_CLUSTERS" | head -n1)
+                    KIND_CONTEXT="kind-$FIRST_CLUSTER"
+                    if kubectl --context="$KIND_CONTEXT" cluster-info &>/dev/null 2>&1; then
+                        echo "✅ Switching to kind cluster context: $KIND_CONTEXT"
+                        kubectl config use-context "$KIND_CONTEXT"
+                    fi
+                fi
+            fi
+            
+            # Final check - if still can't connect, error out
+            if ! kubectl cluster-info &>/dev/null 2>&1; then
+                echo "❌ ERROR: Cannot connect to any Kubernetes cluster!" >&2
+                echo "   Available contexts:" >&2
+                kubectl config get-contexts >&2
+                echo "" >&2
+                echo "   Please:" >&2
+                echo "   1. Ensure Docker Desktop is running (for docker-desktop context), OR" >&2
+                echo "   2. Create a kind cluster: kind create cluster --name droq-workflow" >&2
+                echo "   3. Or switch to a valid context: kubectl config use-context <context-name>" >&2
+                exit 1
+            fi
+        fi
+        echo "✅ Kubernetes cluster is accessible"
+        
         echo "🐳 Ensuring orchestrator image exists locally..."
-        # Build orchestrator image with the expected tag from the repo root
-        # scripts dir => artifacts/<wf>/scripts; go three levels up to repo root
-        REPO_ROOT="$(cd -- "$(dirname -- "$0")"/../../.. && pwd)"
-        SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" &> /dev/null && pwd)"
-        echo "📁 Orchestrator build context: $REPO_ROOT"
-        # Use buildx --load to ensure the image is available to the node runtime
-        docker buildx create --use >/dev/null 2>&1 || true
-        docker buildx build --load -t droq-{self.workflow_config.name}-orchestrator:latest -f "$REPO_ROOT/docker/Dockerfile.workflow-orchestrator" "$REPO_ROOT"
-        # Verify image exists locally; fail fast if not
-        if ! docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
-          echo "❌ Orchestrator image droq-{self.workflow_config.name}-orchestrator:latest not found locally after build" >&2
-          exit 1
+        # Check if orchestrator image already exists
+        if docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
+          echo "✓ Orchestrator image droq-{self.workflow_config.name}-orchestrator:latest already exists, skipping build"
+        else
+          # Build orchestrator image with the expected tag from the repo root
+          # scripts dir => artifacts/<wf>/scripts; go three levels up to repo root
+          REPO_ROOT="$(cd -- "$(dirname -- "$0")"/../../.. && pwd)"
+          SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" &> /dev/null && pwd)"
+          echo "📁 Orchestrator build context: $REPO_ROOT"
+          # Use buildx --load to ensure the image is available to the node runtime
+          docker buildx create --use >/dev/null 2>&1 || true
+          docker buildx build --load -t droq-{self.workflow_config.name}-orchestrator:latest -f "$REPO_ROOT/docker/Dockerfile.workflow-orchestrator" "$REPO_ROOT"
+          # Verify image exists locally; fail fast if not
+          if ! docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
+            echo "❌ Orchestrator image droq-{self.workflow_config.name}-orchestrator:latest not found locally after build" >&2
+            exit 1
+          fi
         fi
         # Load the image into kind clusters (so nodes can pull it without a registry)
         if command -v kind >/dev/null 2>&1; then
@@ -1822,7 +1993,7 @@ case "$1" in
         bash "$SCRIPT_DIR/build.sh"
 
         # Load common agent images into kind clusters
-        if command -v kind >/devnull 2>&1; then
+        if command -v kind >/dev/null 2>&1; then
           for CL in $(kind get clusters 2>/dev/null); do
             echo "➡️  Loading agent images into kind cluster: $CL"
             for IMG in droq-source:latest droq-sink:latest droq-operators:latest; do
@@ -1836,8 +2007,29 @@ case "$1" in
           for CL in $(kind get clusters 2>/dev/null); do
 {compute_kind_load_snippet}          done
         fi
+        # Check if Dapr is installed, install if not
+        if ! kubectl get namespace dapr-system >/dev/null 2>&1; then
+          echo "📦 Dapr not found. Installing Dapr..."
+          if command -v dapr >/dev/null 2>&1; then
+            dapr init -k --runtime-version 1.13.0 || dapr init -k || echo "⚠️  Failed to install Dapr via CLI"
+          else
+            echo "⚠️  Dapr CLI not found. Please install Dapr manually: https://docs.dapr.io/getting-started/install-dapr-cli/"
+            echo "   Or use Helm: helm repo add dapr https://dapr.github.io/helm-charts/ && helm upgrade --install dapr dapr/dapr --namespace dapr-system --create-namespace"
+          fi
+          echo "⏳ Waiting for Dapr sidecar injector to be ready..."
+          for i in {{1..60}}; do
+            if kubectl get pods -n dapr-system -l app=dapr-sidecar-injector --field-selector=status.phase=Running 2>/dev/null | grep -q Running; then
+              echo "✅ Dapr sidecar injector is ready"
+              break
+            fi
+            sleep 2
+          done
+        fi
+        
         # Create namespace first (idempotent) and wait until it's ready
         kubectl get namespace $NAMESPACE >/dev/null 2>&1 || kubectl create namespace $NAMESPACE || true
+        # Ensure namespace has Dapr injection label (required for sidecar injection)
+        kubectl label namespace $NAMESPACE dapr.io/enabled=true --overwrite 2>/dev/null || true
         echo "⏳ Waiting for namespace $NAMESPACE to be Active..."
         for i in {{1..60}}; do
           PHASE=$(kubectl get ns $NAMESPACE -o jsonpath='{{.status.phase}}' 2>/dev/null || echo "Pending")
@@ -1947,6 +2139,27 @@ PY"
         $0 start
         ;;
     "status")
+        # Check kubectl connectivity and fix context if needed
+        if ! kubectl cluster-info &>/dev/null 2>&1; then
+            echo "⚠️  Current kubectl context is not accessible. Trying to find available cluster..."
+            if kubectl --context=docker-desktop cluster-info &>/dev/null 2>&1; then
+                kubectl config use-context docker-desktop
+            elif command -v kind >/dev/null 2>&1; then
+                KIND_CLUSTERS=$(kind get clusters 2>/dev/null || echo "")
+                if [ -n "$KIND_CLUSTERS" ]; then
+                    FIRST_CLUSTER=$(echo "$KIND_CLUSTERS" | head -n1)
+                    KIND_CONTEXT="kind-$FIRST_CLUSTER"
+                    if kubectl --context="$KIND_CONTEXT" cluster-info &>/dev/null 2>&1; then
+                        kubectl config use-context "$KIND_CONTEXT"
+                    fi
+                fi
+            fi
+            if ! kubectl cluster-info &>/dev/null 2>&1; then
+                echo "❌ ERROR: Cannot connect to any Kubernetes cluster!" >&2
+                exit 1
+            fi
+        fi
+        
         echo "📊 {self.workflow_config.name} workflow status:"
         kubectl get pods -n $NAMESPACE
         echo ""

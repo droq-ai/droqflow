@@ -37,22 +37,26 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy files first to avoid permission issues with bind mounts
-COPY ./uv.lock /app/uv.lock
-COPY ./README.md /app/README.md
-COPY ./pyproject.toml /app/pyproject.toml
-COPY ./src/backend/base/README.md /app/src/backend/base/README.md
-COPY ./src/backend/base/uv.lock /app/src/backend/base/uv.lock
-COPY ./src/backend/base/pyproject.toml /app/src/backend/base/pyproject.toml
-COPY ./src/lfx/README.md /app/src/lfx/README.md
-COPY ./src/lfx/pyproject.toml /app/src/lfx/pyproject.toml
+COPY ./app/uv.lock /app/uv.lock
+COPY ./app/README.md /app/README.md
+COPY ./app/pyproject.toml /app/pyproject.toml
+COPY ./app/src/backend/base/README.md /app/src/backend/base/README.md
+COPY ./app/src/backend/base/uv.lock /app/src/backend/base/uv.lock
+COPY ./app/src/backend/base/pyproject.toml /app/src/backend/base/pyproject.toml
+COPY ./app/src/lfx/README.md /app/src/lfx/README.md
+COPY ./app/src/lfx/pyproject.toml /app/src/lfx/pyproject.toml
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     RUSTFLAGS='--cfg reqwest_unstable' \
     uv sync --frozen --no-install-project --no-editable --extra postgresql
 
-COPY ./src /app/src
+COPY ./app/src /app/src
 
-COPY src/frontend /tmp/src/frontend
+# Copy SDK (needed for Droq logs and health API endpoints)
+# Build context is from repo root, so SDK is at ./sdk
+COPY ./sdk /app/sdk
+
+COPY ./app/src/frontend /tmp/src/frontend
 WORKDIR /tmp/src/frontend
 RUN --mount=type=cache,target=/root/.npm \
     npm install --no-audit --no-fund \
@@ -82,6 +86,7 @@ RUN apt-get update \
     && useradd user -u 1000 -g 0 --no-create-home --home-dir /app/data
 
 COPY --from=builder --chown=1000 /app/.venv /app/.venv
+COPY --from=builder --chown=1000 /app/sdk /app/sdk
 
 # Place executables in the environment at the front of the path
 ENV PATH="/app/.venv/bin:$PATH"
