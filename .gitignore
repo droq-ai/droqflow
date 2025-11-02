@@ -6,6 +6,7 @@ design/
 prototypes-v2/
 docs/
 example-droqflow.json
+.cursor/
 
 # This is to avoid Opencommit hook from getting pushed
 prepare-commit-msg

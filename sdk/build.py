@@ -17,12 +17,19 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Any, Optional
-from dataclasses import dataclass, asdict
-import uuid
+from typing import Dict, List, Any, Optional, Union
+from dataclasses import dataclass
 import base64
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
+
+from .exceptions import (
+    DroqWorkflowError,
+    YAMLParseError,
+    WorkflowValidationError,
+    ArtifactGenerationError,
+    ManifestValidationError
+)
 
 
 @dataclass
@@ -57,17 +64,110 @@ class WorkflowConfig:
 class DroqWorkflowBuilder:
     """Main builder class for Droq workflows"""
     
-    def __init__(self, flow_file: str):
+    def __init__(
+        self,
+        flow_file: Optional[Union[str, Path]] = None,
+        yaml_content: Optional[str] = None,
+        user_id: Optional[str] = None,
+        tenant_id: Optional[str] = None
+    ):
+        """Initialize builder with either file path or YAML string.
+        
+        Args:
+            flow_file: Path to flow.yml file (mutually exclusive with yaml_content)
+            yaml_content: YAML content as string (mutually exclusive with flow_file)
+            user_id: User ID for multi-tenant namespace scoping
+            tenant_id: Tenant ID for namespace scoping (alternative to user_id)
+        
+        Raises:
+            ValueError: If both flow_file and yaml_content provided, or neither
+        """
+        if flow_file and yaml_content:
+            raise WorkflowValidationError(
+                "Cannot provide both flow_file and yaml_content",
+                context={"flow_file": str(flow_file) if flow_file else None, "yaml_content_provided": yaml_content is not None}
+            )
+        if not flow_file and not yaml_content:
+            raise WorkflowValidationError(
+                "Must provide either flow_file or yaml_content",
+                context={}
+            )
+        
         self.flow_file = flow_file
+        self.yaml_content = yaml_content
+        self.user_id = user_id
+        self.tenant_id = tenant_id
+        self._source = "file" if flow_file else "string"
         self.workflow_config = None
         self.artifacts_dir = None
         
     def load_workflow(self) -> WorkflowConfig:
-        """Load and parse the flow.yml file"""
-        with open(self.flow_file, 'r') as f:
-            flow_data = yaml.safe_load(f)
+        """Load and parse the workflow YAML (from file or string).
+        
+        Returns:
+            WorkflowConfig: Parsed workflow configuration
+        
+        Raises:
+            YAMLParseError: If YAML parsing fails
+            WorkflowValidationError: If workflow structure is invalid
+        """
+        try:
+            if self.yaml_content:
+                flow_data = yaml.safe_load(self.yaml_content)
+            elif self.flow_file:
+                with open(self.flow_file, 'r') as f:
+                    flow_data = yaml.safe_load(f)
+            else:
+                raise YAMLParseError(
+                    "Neither yaml_content nor flow_file provided",
+                    context={"source": self._source}
+                )
+        except yaml.YAMLError as e:
+            raise YAMLParseError(
+                f"Failed to parse YAML: {e}",
+                context={"source": self._source},
+                details=str(e)
+            ) from e
+        except DroqWorkflowError:
+            # Re-raise any Droq workflow exceptions
+            raise
+        except Exception as e:
+            raise YAMLParseError(
+                f"Unexpected error reading workflow: {e}",
+                context={"source": self._source, "file": str(self.flow_file) if self.flow_file else None},
+                details=str(e)
+            ) from e
+        
+        # Validate workflow structure
+        if not isinstance(flow_data, dict):
+            raise WorkflowValidationError(
+                "Invalid workflow structure: root must be a dictionary",
+                context={"source": self._source}
+            )
+        
+        if 'workflow' not in flow_data:
+            raise WorkflowValidationError(
+                "Invalid workflow structure: missing 'workflow' key",
+                context={"source": self._source}
+            )
         
         workflow_info = flow_data['workflow']
+        
+        if not isinstance(workflow_info, dict):
+            raise WorkflowValidationError(
+                "Invalid workflow structure: 'workflow' must be a dictionary",
+                context={"source": self._source}
+            )
+        
+        # Validate required fields
+        required_fields = ['name', 'version', 'description']
+        missing_fields = [f for f in required_fields if f not in workflow_info]
+        if missing_fields:
+            raise WorkflowValidationError(
+                f"Missing required workflow fields: {', '.join(missing_fields)}",
+                context={"source": self._source, "missing_fields": missing_fields}
+            )
+        
         nodes = workflow_info.get('nodes', [])
         permissions = flow_data.get('permissions', [])
         streams = workflow_info.get('streams', {})
@@ -77,8 +177,8 @@ class DroqWorkflowBuilder:
         workflow_version = workflow_info['version']
         workflow_description = workflow_info['description']
         
-        # Create namespace from workflow name
-        namespace = "droq-workflow"
+        # Create namespace from workflow name, user_id, or tenant_id
+        namespace = self._generate_namespace(workflow_name)
         
         # Parse agents from nodes
         agents = []
@@ -111,6 +211,28 @@ class DroqWorkflowBuilder:
     def _sanitize_name(self, name: str) -> str:
         """Sanitize agent name for Kubernetes compatibility"""
         return name.replace('_', '-')
+    
+    def _generate_namespace(self, workflow_name: str) -> str:
+        """Generate namespace string for multi-tenant isolation.
+        
+        Args:
+            workflow_name: Base workflow name
+            
+        Returns:
+            Namespace string: droq-{user_id}-{workflow_name} or droq-{tenant_id}-{workflow_name}
+                or droq-{workflow_name} if no user/tenant ID provided
+        """
+        # Sanitize workflow name for K8s compatibility
+        sanitized_workflow = self._sanitize_name(workflow_name)
+        
+        if self.user_id:
+            sanitized_user = self._sanitize_name(self.user_id)
+            return f"droq-{sanitized_user}-{sanitized_workflow}"
+        elif self.tenant_id:
+            sanitized_tenant = self._sanitize_name(self.tenant_id)
+            return f"droq-{sanitized_tenant}-{sanitized_workflow}"
+        else:
+            return f"droq-{sanitized_workflow}"
     
     def _resolve_agent_directory(self, agent_dir_name: str) -> str:
         """Dynamically resolve the actual agent directory name.
@@ -281,42 +403,116 @@ class DroqWorkflowBuilder:
             }
     
     def generate_artifacts(self, output_dir: str = "artifacts"):
-        """Generate all artifacts for the workflow"""
-        if not self.workflow_config:
-            raise ValueError("Workflow not loaded. Call load_workflow() first.")
+        """Generate all artifacts for the workflow
         
+        Raises:
+            WorkflowValidationError: If workflow not loaded
+            ArtifactGenerationError: If artifact generation fails
+        """
+        if not self.workflow_config:
+            raise WorkflowValidationError(
+                "Workflow not loaded. Call load_workflow() first.",
+                context={"source": self._source}
+            )
+        
+        try:
         # Create artifacts directory structure
-        self.artifacts_dir = Path(output_dir) / self.workflow_config.name
-        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+            self.artifacts_dir = Path(output_dir) / self.workflow_config.name
+            self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         
         # Create subdirectories
-        metadata_dir = self.artifacts_dir / "metadata"
-        k8s_dir = self.artifacts_dir / "k8s"
-        scripts_dir = self.artifacts_dir / "scripts"
+            metadata_dir = self.artifacts_dir / "metadata"
+            k8s_dir = self.artifacts_dir / "k8s"
+            scripts_dir = self.artifacts_dir / "scripts"
         
-        metadata_dir.mkdir(exist_ok=True)
-        k8s_dir.mkdir(exist_ok=True)
-        scripts_dir.mkdir(exist_ok=True)
+            metadata_dir.mkdir(exist_ok=True)
+            k8s_dir.mkdir(exist_ok=True)
+            scripts_dir.mkdir(exist_ok=True)
         
-        print(f"🎯 Generating artifacts for workflow: {self.workflow_config.name}")
-        print(f"📁 Output directory: {self.artifacts_dir}")
+            print(f"🎯 Generating artifacts for workflow: {self.workflow_config.name}")
+            print(f"📁 Output directory: {self.artifacts_dir}")
         
         # Generate metadata files for each agent
-        self._generate_metadata_files(metadata_dir)
+            try:
+                self._generate_metadata_files(metadata_dir)
+            except DroqWorkflowError:
+                raise
+            except Exception as e:
+                raise ArtifactGenerationError(
+                    f"Failed to generate metadata files: {e}",
+                    context={"workflow": self.workflow_config.name, "metadata_dir": str(metadata_dir)},
+                    details=str(e)
+                ) from e
         
         # Generate Kubernetes manifests
-        self._generate_k8s_manifests(k8s_dir)
+            try:
+                self._generate_k8s_manifests(k8s_dir)
+            except DroqWorkflowError:
+                # Re-raise Droq workflow exceptions (ManifestValidationError, etc.)
+                raise
+            except Exception as e:
+                raise ArtifactGenerationError(
+                    f"Failed to generate Kubernetes manifests: {e}",
+                    context={"workflow": self.workflow_config.name, "k8s_dir": str(k8s_dir)},
+                    details=str(e)
+                ) from e
         
         # Generate build and deployment scripts
-        self._generate_scripts(scripts_dir)
+            try:
+                self._generate_scripts(scripts_dir)
+            except DroqWorkflowError:
+                raise
+            except Exception as e:
+                raise ArtifactGenerationError(
+                    f"Failed to generate build/deployment scripts: {e}",
+                    context={"workflow": self.workflow_config.name, "scripts_dir": str(scripts_dir)},
+                    details=str(e)
+                ) from e
         
         # Generate additional workflow scripts
-        self._generate_workflow_scripts(scripts_dir)
+            try:
+                self._generate_workflow_scripts(scripts_dir)
+            except DroqWorkflowError:
+                raise
+            except Exception as e:
+                raise ArtifactGenerationError(
+                    f"Failed to generate workflow scripts: {e}",
+                    context={"workflow": self.workflow_config.name, "scripts_dir": str(scripts_dir)},
+                    details=str(e)
+                ) from e
+        except DroqWorkflowError:
+            # Re-raise any Droq workflow exceptions (YAMLParseError, WorkflowValidationError, etc.)
+            raise
+        except Exception as e:
+            # Wrap any other unexpected errors
+            raise ArtifactGenerationError(
+                f"Unexpected error during artifact generation: {e}",
+                context={"workflow": self.workflow_config.name if self.workflow_config else None, "output_dir": output_dir},
+                details=str(e)
+            ) from e
         
         print(f"✅ Artifacts generated successfully!")
         print(f"📊 Generated {len(self.workflow_config.agents)} agent metadata files")
         print(f"📦 Generated Kubernetes manifests")
         print(f"🔧 Generated build and deployment scripts")
+    
+    def get_deployer(self):
+        """Get a DroqWorkflowDeployer instance for programmatic deployment.
+        
+        Returns:
+            DroqWorkflowDeployer instance configured for this workflow
+            
+        Raises:
+            WorkflowValidationError: If artifacts not generated
+        """
+        if not self.artifacts_dir:
+            raise WorkflowValidationError(
+                "Artifacts not generated. Call generate_artifacts() first.",
+                context={"workflow": self.workflow_config.name if self.workflow_config else None}
+            )
+        
+        from .deploy import DroqWorkflowDeployer
+        return DroqWorkflowDeployer(self.artifacts_dir)
     
     def _generate_metadata_files(self, metadata_dir: Path):
         """Generate metadata.json files for each agent"""
@@ -425,7 +621,7 @@ class DroqWorkflowBuilder:
     def _generate_k8s_manifests(self, k8s_dir: Path):
         """Generate Kubernetes manifests"""
         # Generate namespace
-        self._generate_namespace(k8s_dir)
+        self._generate_namespace_manifest(k8s_dir)
         
         # Generate Dapr config first (for mTLS)
         self._generate_dapr_config(k8s_dir)
@@ -445,8 +641,8 @@ class DroqWorkflowBuilder:
         # Generate Dapr components
         self._generate_dapr_components(k8s_dir)
     
-    def _generate_namespace(self, k8s_dir: Path):
-        """Generate namespace.yaml"""
+    def _generate_namespace_manifest(self, k8s_dir: Path):
+        """Generate namespace.yaml manifest file"""
         namespace_manifest = {
             "apiVersion": "v1",
             "kind": "Namespace",
@@ -1517,8 +1713,13 @@ monitor_port: 8222
         """Generate workflow orchestrator manifest"""
         # Create ConfigMap with the full converted workflow YAML content
         try:
-            with open(self.flow_file, 'r') as f:
-                workflow_yaml_content = f.read()
+            if self.yaml_content:
+                workflow_yaml_content = self.yaml_content
+            elif self.flow_file:
+                with open(self.flow_file, 'r') as f:
+                    workflow_yaml_content = f.read()
+            else:
+                workflow_yaml_content = ""
         except Exception:
             workflow_yaml_content = ""
 
@@ -1899,7 +2100,8 @@ kubectl logs -n $NAMESPACE deployment/droq-{sanitized_name} --tail=5 2>/dev/null
     
     def _generate_workflow_management_script(self, scripts_dir: Path):
         """Generate workflow management script"""
-        ns_line = "NAMESPACE=\"droq-workflow\""
+        # Use generated namespace from workflow config
+        ns_line = f"NAMESPACE=\"{self.workflow_config.namespace}\""
         # Precompute compute images for kind load
         compute_images = []
         try:
@@ -2169,7 +2371,14 @@ PY"
         ;;
     "logs")
         echo "📋 {self.workflow_config.name} workflow logs:"
-        ./monitor.sh
+        echo "Last 20 lines from each agent:"
+        echo ""
+        # List all deployments with droq- prefix
+        for deploy in $(kubectl get deployments -n $NAMESPACE -o name | grep droq- | sed 's|deployment.apps/||'); do
+            echo "--- $deploy ---"
+            kubectl logs -n $NAMESPACE deployment/$deploy --tail=20 --all-containers=true 2>/dev/null || echo "No logs available"
+            echo ""
+        done
         ;;
     "init-streams")
         echo "🌊 Initializing NATS streams..."
@@ -2224,7 +2433,7 @@ def main():
         sys.exit(1)
     
     # Create builder and generate artifacts
-    builder = DroqWorkflowBuilder(flow_file)
+    builder = DroqWorkflowBuilder(flow_file=flow_file)
     
     try:
         # Load workflow configuration

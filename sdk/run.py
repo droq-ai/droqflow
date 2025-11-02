@@ -27,7 +27,13 @@ import os
 import sys
 import argparse
 from pathlib import Path
-from build import DroqWorkflowBuilder
+
+# Add parent directory to path for imports when running from project root
+if __name__ == "__main__":
+    script_dir = Path(__file__).parent.parent
+    sys.path.insert(0, str(script_dir))
+
+from sdk.build import DroqWorkflowBuilder
 
 
 def main():
@@ -79,7 +85,7 @@ def build_workflow(flow_file: str):
     """Build workflow artifacts from flow.yml"""
     print(f"🔨 Building workflow from {flow_file}...")
     
-    builder = DroqWorkflowBuilder(flow_file)
+    builder = DroqWorkflowBuilder(flow_file=flow_file)
     builder.load_workflow()
     builder.generate_artifacts()
     
@@ -173,8 +179,12 @@ def view_logs():
     artifacts_dir = _discover_artifacts_dir()
     script_path = artifacts_dir / "scripts" / "manage.sh"
     
+    if not script_path.exists():
+        print("❌ Error: Deployment script not found.")
+        sys.exit(1)
+    
     import subprocess
-    result = subprocess.run(['bash', str(script_path), 'monitor'])
+    result = subprocess.run(['bash', str(script_path), 'logs'])
     sys.exit(result.returncode)
 
 
@@ -254,9 +264,16 @@ def clean_artifacts():
         if manage_sh.exists():
             try:
                 content = manage_sh.read_text()
-                m = re.search(r"^NAMESPACE=\"?\$\{?DROQ_NAMESPACE:?-(.*?)\}?\"?", content, re.M)
+                # Try multiple patterns to extract NAMESPACE
+                # Pattern 1: NAMESPACE="value"
+                m = re.search(r'^NAMESPACE="([^"]+)"', content, re.M)
                 if m:
                     ns = m.group(1)
+                else:
+                    # Pattern 2: NAMESPACE=${DROQ_NAMESPACE:-default}
+                    m = re.search(r'^NAMESPACE=\$\{DROQ_NAMESPACE:-([^}]+)\}', content, re.M)
+                    if m:
+                        ns = m.group(1)
             except Exception:
                 ns = None
     
