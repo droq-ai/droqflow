@@ -23,18 +23,7 @@ except ImportError:
 
 from .exceptions import DeploymentError, DroqWorkflowError
 from .api.k8s import _load_kube_config
-
-
-@dataclass
-class DeploymentStatus:
-    """Status of a deployed workflow"""
-    namespace: str
-    total_pods: int
-    running_pods: int
-    ready_pods: int
-    failed_pods: List[str]
-    pending_pods: List[str]
-    all_ready: bool
+from .models import DeploymentResult, DeploymentStatus, ProgressCallback
 
 
 class DroqWorkflowDeployer:
@@ -75,17 +64,21 @@ class DroqWorkflowDeployer:
         self.rbac_v1 = client.RbacAuthorizationV1Api()
         self.custom_api = client.CustomObjectsApi() if KUBERNETES_AVAILABLE else None
     
-    def deploy(self) -> Dict[str, Any]:
+    def deploy(self, on_progress: Optional[ProgressCallback] = None) -> DeploymentResult:
         """Deploy workflow manifests to Kubernetes.
         
+        Args:
+            on_progress: Optional callback for progress updates (progress: float, stage: str)
+        
         Returns:
-            dict with keys: namespace, applied_manifests, failed_manifests
+            DeploymentResult with deployment status and results
             
         Raises:
             DeploymentError: If deployment fails
         """
         applied = []
         failed = []
+        errors = []
         
         try:
             # Apply manifests in order
@@ -103,7 +96,12 @@ class DroqWorkflowDeployer:
                 "dapr-components.yaml",
             ]
             
-            for manifest_file in manifest_files:
+            total_manifests = len(manifest_files)
+            
+            for idx, manifest_file in enumerate(manifest_files):
+                if on_progress:
+                    progress = idx / total_manifests
+                    on_progress(progress, f"Applying {manifest_file}...")
                 manifest_path = self.k8s_dir / manifest_file
                 if not manifest_path.exists():
                     continue
@@ -171,6 +169,17 @@ class DroqWorkflowDeployer:
                             
                             applied.append(f"{kind}/{name}")
                         except ApiException as e:
+                            error_info = {
+                                "manifest": manifest_file,
+                                "resource": f"{kind}/{name}",
+                                "error_type": "api_exception",
+                                "message": e.reason,
+                                "details": {
+                                    "status": e.status,
+                                    "body": e.body
+                                }
+                            }
+                            
                             if e.status == 409:  # Already exists - try update
                                 try:
                                     if kind == 'Namespace':
@@ -189,20 +198,32 @@ class DroqWorkflowDeployer:
                                         self.rbac_v1.replace_cluster_role_binding(name, body=manifest)
                                     applied.append(f"{kind}/{name} (updated)")
                                 except ApiException as e2:
-                                    failed.append(f"{manifest_file}/{kind}/{name}: Update failed - {e2.reason}")
+                                    error_info["message"] = f"Update failed: {e2.reason}"
+                                    error_info["details"]["update_status"] = e2.status
+                                    failed.append(f"{manifest_file}/{kind}/{name}")
+                                    errors.append(error_info)
                             else:
-                                failed.append(f"{manifest_file}/{kind}/{name}: {e.reason} - {e.status}")
+                                failed.append(f"{manifest_file}/{kind}/{name}")
+                                errors.append(error_info)
                 except ApiException as e:
-                    failed.append(f"{manifest_file}: {e.reason} - {e.status}")
+                    failed.append(manifest_file)
+                    errors.append({
+                        "manifest": manifest_file,
+                        "error_type": "api_exception",
+                        "message": e.reason,
+                        "details": {"status": e.status, "body": e.body}
+                    })
                 except Exception as e:
-                    failed.append(f"{manifest_file}: {str(e)}")
+                    failed.append(manifest_file)
+                    errors.append({
+                        "manifest": manifest_file,
+                        "error_type": "exception",
+                        "message": str(e),
+                        "details": {}
+                    })
             
-            if failed:
-                raise DeploymentError(
-                    f"Failed to apply some manifests: {', '.join(failed)}",
-                    context={"applied": len(applied), "failed": len(failed)},
-                    details="\n".join(failed)
-                )
+            if on_progress:
+                on_progress(1.0, "Deployment complete")
             
             # Extract namespace from first manifest
             namespace = "droq-workflow"
@@ -212,12 +233,21 @@ class DroqWorkflowDeployer:
                     ns_data = yaml.safe_load(f)
                     namespace = ns_data.get('metadata', {}).get('name', namespace)
             
-            return {
-                "namespace": namespace,
-                "applied_manifests": applied,
-                "failed_manifests": failed,
-                "status": "deployed"
-            }
+            # Determine overall status
+            if len(failed) == 0:
+                status = "success"
+            elif len(applied) > 0:
+                status = "partial"
+            else:
+                status = "failed"
+            
+            return DeploymentResult(
+                namespace=namespace,
+                applied_manifests=applied,
+                failed_manifests=failed,
+                errors=errors,
+                status=status
+            )
             
         except DroqWorkflowError:
             raise

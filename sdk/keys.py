@@ -6,6 +6,8 @@ Generates and manages agent public/private keys for encryption:
 - Ed25519 key pair generation
 - Base64 encoding for storage
 - Key validation and verification
+
+Uses cryptography library (matching build.py implementation) for consistency.
 """
 
 import base64
@@ -15,16 +17,13 @@ from typing import Dict, Any, Tuple, Optional
 from pathlib import Path
 
 try:
-    import nacl.public
-    import nacl.encoding
-    from nacl.public import PrivateKey, PublicKey
-    from nacl.encoding import Base64Encoder
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
     KEY_GENERATION_AVAILABLE = True
 except ImportError:
     KEY_GENERATION_AVAILABLE = False
-    PrivateKey = None
-    PublicKey = None
-    Base64Encoder = None
+    ed25519 = None
+    serialization = None
 
 
 class KeyManager:
@@ -37,22 +36,34 @@ class KeyManager:
             self.logger.warning("Key generation not available - install PyNaCl")
     
     def generate_key_pair(self) -> Tuple[str, str]:
-        """Generate Ed25519 key pair for agent"""
+        """Generate Ed25519 key pair for agent using cryptography library"""
         if not KEY_GENERATION_AVAILABLE:
-            # Return placeholder keys if PyNaCl not available
+            # Return placeholder keys if cryptography not available
+            self.logger.warning("Key generation not available - install cryptography")
             return "placeholder-public-key", "placeholder-private-key"
         
         try:
-            # Generate Ed25519 key pair
-            private_key = PrivateKey.generate()
-            public_key = private_key.public_key
+            # Generate Ed25519 key pair using cryptography (matching build.py)
+            private_key = ed25519.Ed25519PrivateKey.generate()
+            public_key = private_key.public_key()
             
-            # Encode keys as base64
-            private_key_b64 = base64.b64encode(bytes(private_key)).decode('utf-8')
-            public_key_b64 = base64.b64encode(bytes(public_key)).decode('utf-8')
+            # Serialize keys to base64 (matching build.py implementation)
+            private_bytes = private_key.private_bytes(
+                encoding=serialization.Encoding.Raw,
+                format=serialization.PrivateFormat.Raw,
+                encryption_algorithm=serialization.NoEncryption()
+            )
             
-            self.logger.info("Generated Ed25519 key pair")
-            return public_key_b64, private_key_b64
+            public_bytes = public_key.public_bytes(
+                encoding=serialization.Encoding.Raw,
+                format=serialization.PublicFormat.Raw
+            )
+            
+            private_b64 = base64.b64encode(private_bytes).decode('utf-8')
+            public_b64 = base64.b64encode(public_bytes).decode('utf-8')
+            
+            self.logger.info("Generated Ed25519 key pair using cryptography library")
+            return private_b64, public_b64
             
         except Exception as e:
             self.logger.error(f"Failed to generate key pair: {e}")
@@ -61,19 +72,25 @@ class KeyManager:
     def validate_key_pair(self, public_key: str, private_key: str) -> bool:
         """Validate that public/private key pair is valid"""
         if not KEY_GENERATION_AVAILABLE:
-            return True  # Assume valid if PyNaCl not available
+            return True  # Assume valid if cryptography not available
         
         try:
             # Decode keys
             public_key_bytes = base64.b64decode(public_key)
             private_key_bytes = base64.b64decode(private_key)
             
-            # Create key objects
-            private_key_obj = PrivateKey(private_key_bytes)
-            public_key_obj = PublicKey(public_key_bytes)
+            # Create key objects using cryptography
+            private_key_obj = ed25519.Ed25519PrivateKey.from_private_bytes(private_key_bytes)
+            public_key_obj = ed25519.Ed25519PublicKey.from_public_bytes(public_key_bytes)
             
-            # Verify they match
-            return bytes(private_key_obj.public_key) == bytes(public_key_obj)
+            # Verify they match (check if private key's public key matches public key)
+            generated_public = private_key_obj.public_key()
+            generated_public_bytes = generated_public.public_bytes(
+                encoding=serialization.Encoding.Raw,
+                format=serialization.PublicFormat.Raw
+            )
+            
+            return generated_public_bytes == public_key_bytes
             
         except Exception as e:
             self.logger.error(f"Key validation failed: {e}")

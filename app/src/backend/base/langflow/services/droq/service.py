@@ -235,7 +235,7 @@ class DroqService(Service):
     
     def deploy_workflow(self, request: DeployRequest) -> DeployResponse:
         """
-        Deploy Droq workflow to infrastructure.
+        Deploy Droq workflow to infrastructure using SDK.
         
         Args:
             request: Deployment request
@@ -245,15 +245,60 @@ class DroqService(Service):
         
         Note:
             This method integrates with the Droq SDK to build and deploy workflows.
-            Implementation depends on SDK availability.
         """
-        # TODO: Implement deployment using Droq SDK
-        logger.warning("Workflow deployment not yet implemented")
+        try:
+            import os
+            import sys
+            from pathlib import Path
+            
+            # Add SDK to path (handle both container and local environments)
+            _sdk_paths = ["/app/sdk", os.path.join(os.getcwd(), "sdk")]
+            for sdk_path in _sdk_paths:
+                if os.path.exists(sdk_path) and sdk_path not in sys.path:
+                    sys.path.insert(0, sdk_path)
+            
+            from sdk.build import DroqWorkflowBuilder
+            from sdk.deploy import DroqWorkflowDeployer
+            from sdk.exceptions import DroqWorkflowError
+            
+            # Get YAML content from request or convert workflow
+            yaml_content = request.yaml_content
+            if not yaml_content and request.flow_id:
+                # Convert workflow to YAML first
+                convert_request = ConvertRequest(
+                    flow_id=request.flow_id,
+                    workflow_version=request.workflow_version or "1.0.0",
+                    environment=request.environment or "local",
+                )
+                convert_response = self.convert_workflow(convert_request)
+                yaml_content = convert_response.yaml_content
+            
+            if not yaml_content:
+                raise ValueError("YAML content or flow_id must be provided")
+            
+            # Build workflow artifacts using SDK (in-memory YAML support)
+            builder = DroqWorkflowBuilder(yaml_content=yaml_content)
+            workflow_config = builder.load_workflow()
+            builder.generate_artifacts()
+            
+            # Deploy using SDK deployer (builder provides configured deployer)
+            deployer = builder.get_deployer()
+            deployment_result = deployer.deploy()
+            
+            # Return deployment response
+            return DeployResponse(
+                deployment_id=f"{workflow_config.name}-{deployment_result.namespace}",
+                status="running" if deployment_result.is_success else "failed",
+                artifact_path=str(builder.artifacts_dir) if builder.artifacts_dir else "",
+                yaml_path="",  # YAML was passed as string, not file path
+            )
         
-        return DeployResponse(
-            deployment_id="deployment_placeholder",
-            status="pending",
-            artifact_path="",
-            yaml_path="",
-        )
+        except Exception as e:
+            logger.exception(f"Error deploying workflow: {e}")
+            return DeployResponse(
+                deployment_id="deployment_failed",
+                status="failed",
+                artifact_path="",
+                yaml_path="",
+            )
 

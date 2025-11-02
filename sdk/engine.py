@@ -132,10 +132,10 @@ class WorkflowEngine:
         for stream in agent_info.outputs:
             write_streams.append(stream)
         
-        # Generate real encryption keys
+        # Generate real encryption keys using KeyManager (now uses cryptography library)
         from .keys import KeyManager
         key_manager = KeyManager()
-        public_key, private_key = key_manager.generate_key_pair()
+        private_key, public_key = key_manager.generate_key_pair()
         
         # Generate metadata structure
         metadata = {

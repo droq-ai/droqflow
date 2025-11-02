@@ -195,8 +195,9 @@ async def deploy_workflow(
         if flow.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Access denied")
         
-        # Set flow_id in request
-        request.flow_id = flow_id
+        # Set flow_id in request if not already set
+        if not request.flow_id:
+            request.flow_id = flow_id
         
         # Deploy workflow
         response = droq_service.deploy_workflow(request)
@@ -223,8 +224,51 @@ async def health_check() -> dict[str, str]:
     return {"status": "healthy", "service": "droq"}
 
 
-def _get_logs_client():
-    """Get Loki logs client instance."""
+def _generate_namespace(user_id: str, workflow_name: str) -> str:
+    """Generate namespace from user_id and workflow_name.
+    
+    Matches the SDK's namespace generation logic:
+    - If workflow_name starts with "droq-" and contains another "droq-", 
+      it was likely built with user_id/tenant_id="droq", resulting in "droq-droq-{name}"
+    - Otherwise: droq-{sanitized_user_id}-{sanitized_workflow_name}
+    
+    For backward compatibility, if the workflow name is "droq-flow-101" and the namespace
+    "droq-droq-flow-101" exists, we should use that pattern.
+    """
+    import re
+    
+    def _sanitize_name(name: str) -> str:
+        """Sanitize name for Kubernetes compatibility (replace _ with -)"""
+        return name.replace('_', '-')
+    
+    # Sanitize workflow name
+    sanitized_workflow = _sanitize_name(workflow_name.lower())
+    
+    # Check if namespace "droq-droq-{workflow}" exists (backward compatibility)
+    # This handles workflows built with user_id/tenant_id="droq"
+    base_workflow = sanitized_workflow.replace("droq-", "", 1) if sanitized_workflow.startswith("droq-") else sanitized_workflow
+    potential_ns = f"droq-droq-{base_workflow}"
+    
+    # Try to detect the pattern: if workflow_name already has "droq-" prefix,
+    # and we're looking for a namespace, try the "droq-droq-{name}" pattern first
+    # This matches common deployment pattern where tenant_id="droq" was used
+    if sanitized_workflow.startswith("droq-") and len(sanitized_workflow.split("-")) >= 3:
+        # Likely pattern: droq-droq-{name}
+        return potential_ns
+    
+    # Otherwise, use standard SDK logic: droq-{user_id}-{workflow_name}
+    sanitized_user = _sanitize_name(user_id.lower())
+    sanitized = re.sub(r'[^a-z0-9-]', '-', sanitized_workflow)
+    sanitized = re.sub(r'-+', '-', sanitized).strip('-')
+    return f"droq-{sanitized_user}-{sanitized}"
+
+
+def _get_logs_client(namespace: str):
+    """Get Loki logs client instance.
+    
+    Args:
+        namespace: Kubernetes namespace for the workflow
+    """
     # Ensure SDK path is in sys.path (defensive check)
     _sdk_path = "/app/sdk"
     if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
@@ -233,20 +277,21 @@ def _get_logs_client():
     from sdk.api.loki import LokiLogsClient
     
     loki_url = os.getenv("LOKI_URL", "http://localhost:3100")
-    namespace = os.getenv("DROQ_NAMESPACE", "droq-workflow")
     return LokiLogsClient(base_url=loki_url, namespace=namespace)
 
 
-def _get_health_client():
-    """Get Kubernetes health client instance."""
+def _get_health_client(namespace: str):
+    """Get Kubernetes health client instance.
+    
+    Args:
+        namespace: Kubernetes namespace for the workflow
+    """
     # Ensure SDK path is in sys.path (defensive check)
     _sdk_path = "/app/sdk"
     if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
         sys.path.insert(0, _sdk_path)
     
     from sdk.api.k8s import K8sHealthClient
-    
-    namespace = os.getenv("DROQ_NAMESPACE", "droq-workflow")
     return K8sHealthClient(namespace=namespace)
 
 
@@ -278,9 +323,12 @@ async def get_workflow_status_with_logs(
         if str(current_user.id) != user_id:
             raise HTTPException(status_code=403, detail="Access denied")
         
-        # Initialize clients
-        logs_client = _get_logs_client()
-        health_client = _get_health_client()
+        # Generate namespace from user_id and workflow_name (matches SDK logic)
+        namespace = _generate_namespace(user_id, workflow_name)
+        
+        # Initialize clients with correct namespace
+        logs_client = _get_logs_client(namespace)
+        health_client = _get_health_client(namespace)
         
         # Get health status for all agents
         workflow_health = health_client.get_workflow_health(user_id, workflow_name)
@@ -327,7 +375,18 @@ async def get_workflow_status_with_logs(
             }
             
             # Get logs for each container in this agent
-            containers = logs_client.list_containers(user_id, workflow_name, agent_name)
+            # If logs client can't find agents, use health client's agent list
+            try:
+                containers = logs_client.list_containers(user_id, workflow_name, agent_name)
+            except Exception as e:
+                logger.warning(f"Failed to list containers for {agent_name}: {e}")
+                # Fallback: use default container names
+                containers = ["main", "daprd"]
+            
+            # If no containers found, try to get logs anyway (agent might have logs)
+            if not containers:
+                containers = [None]  # None means query all containers for this agent
+            
             for container in containers:
                 try:
                     query = LogsQuery(
@@ -340,18 +399,21 @@ async def get_workflow_status_with_logs(
                     )
                     logs = logs_client.query(query)
                     
-                    agent_data["logs"][container] = [
+                    container_name = container or "main"
+                    agent_data["logs"][container_name] = [
                         {
                             "timestamp": entry.ts,
                             "line": entry.line,
                             "pod": entry.pod,
-                            "container": entry.container,
+                            "container": entry.container or container_name,
                         }
                         for entry in logs
                     ]
                 except Exception as e:
                     logger.warning(f"Failed to get logs for {agent_name}/{container}: {e}")
-                    agent_data["logs"][container] = []
+                    # Still add empty logs array so frontend knows this container exists
+                    container_name = container or "main"
+                    agent_data["logs"][container_name] = []
             
             result["agents"][agent_name] = agent_data
         

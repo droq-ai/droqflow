@@ -25,7 +25,9 @@ class ConvertResponse(BaseModel):
 
 class DeployRequest(BaseModel):
     """Request schema for workflow deployment."""
-    flow_id: str
+    flow_id: Optional[str] = None
+    yaml_content: Optional[str] = None
+    workflow_version: Optional[str] = None
     environment: str = "local"
 
 
