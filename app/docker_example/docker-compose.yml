@@ -1,7 +1,7 @@
 services:
   langflow:
-    image: langflowai/langflow:latest # or another version tag on https://hub.docker.com/r/langflowai/langflow
-    pull_policy: always               # set to 'always' when using 'latest' image
+    image: langflow:latest # Using our custom built image with Droq SDK
+    pull_policy: never     # Force using local image only
     ports:
       - "7860:7860"
     depends_on:
@@ -10,6 +10,18 @@ services:
       - LANGFLOW_DATABASE_URL=postgresql://langflow:langflow@postgres:5432/langflow
       # This variable defines where the logs, file storage, monitor data and secret keys are stored.
       - LANGFLOW_CONFIG_DIR=/app/langflow
+      # Skip auth checks for development (allows API calls without API keys)
+      - LANGFLOW_SKIP_AUTH_AUTO_LOGIN=true
+      # Droq SDK configuration
+      # Loki is exposed via NodePort 30310 on the Kubernetes node
+      # For Docker Desktop, use host.docker.internal to access the node
+      - LOKI_URL=http://host.docker.internal:30310
+      - DROQ_NAMESPACE=droq-workflow
+      # Add SDK to Python path so it can be imported
+      - PYTHONPATH=/app/sdk:/app
+    volumes:
+      # Mount kubeconfig so SDK can access Kubernetes cluster
+      - ~/.kube/config:/home/user/.kube/config:ro
     # volumes:
     #   - langflow-data:/app/langflow
 

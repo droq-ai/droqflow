@@ -18,8 +18,6 @@ COPY agents/source/metadata.json .
 # Copy SDK directory (needed for imports)
 COPY sdk ./sdk
 
-# Copy flow.yml for stream configuration
-COPY flow.yml ./flow.yml
 
 # Create non-root user
 RUN useradd -m -u 1000 agent && chown -R agent:agent /app

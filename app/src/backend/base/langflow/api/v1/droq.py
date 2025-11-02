@@ -1,0 +1,365 @@
+"""API router for Droq workflow operations."""
+
+from __future__ import annotations
+
+import os
+import sys
+from typing import Annotated, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from lfx.log import logger
+
+# Add SDK to path for imports
+# SDK is at /app/sdk in the container
+_sdk_path = "/app/sdk"
+if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
+    sys.path.insert(0, _sdk_path)
+
+from langflow.api.utils import CurrentActiveUser, DbSession
+from langflow.services.database.models.flow.model import Flow, FlowRead
+from langflow.services.database.service import DatabaseService
+from langflow.services.droq.schema import (
+    ConvertRequest,
+    ConvertResponse,
+    DeployRequest,
+    DeployResponse,
+    ValidateRequest,
+    ValidateResponse,
+)
+
+# Build router
+router = APIRouter(prefix="/droq", tags=["Droq"])
+
+
+def get_droq_service() -> "DroqService":
+    """Get DroqService instance."""
+    from langflow.services.droq.service import DroqService
+    from langflow.services.droq.factory import DroqServiceFactory
+    from langflow.services.schema import ServiceType
+    from langflow.services.deps import get_service
+    
+    return get_service(ServiceType.DROQ_SERVICE, DroqServiceFactory())
+
+
+@router.post("/convert", response_model=ConvertResponse)
+async def convert_workflow(
+    request: ConvertRequest,
+    session: DbSession,
+    current_user: CurrentActiveUser,
+    droq_service: Annotated[DroqService, Depends(get_droq_service)],
+) -> ConvertResponse:
+    """
+    Convert Langflow JSON workflow to Droq YAML format.
+    
+    Args:
+        request: Conversion request with workflow metadata
+        session: Database session
+        current_user: Current active user
+        droq_service: Droq service instance
+    
+    Returns:
+        Conversion response with YAML content
+    """
+    try:
+        flow_data = None
+        
+        # Load flow from database if flow_id provided
+        if request.flow_id:
+            from sqlmodel import select
+            
+            stmt = select(Flow).where(Flow.id == request.flow_id)
+            result = await session.exec(stmt)
+            flow = result.first()
+            
+            if not flow:
+                raise HTTPException(status_code=404, detail=f"Flow {request.flow_id} not found")
+            
+            # Check access permissions
+            if flow.user_id != current_user.id:
+                raise HTTPException(status_code=403, detail="Access denied")
+            
+            # Parse flow data
+            if isinstance(flow.data, dict):
+                flow_data = flow.data
+            elif isinstance(flow.data, str):
+                import json
+                flow_data = json.loads(flow.data)
+            else:
+                raise HTTPException(status_code=400, detail="Invalid flow data format")
+            
+            # Use flow name if not provided
+            if not request.workflow_name:
+                request.workflow_name = flow.name
+        
+        # Perform conversion
+        response = droq_service.convert_workflow(request, flow_data)
+        
+        logger.info(
+            f"Converted workflow: {response.workflow_name} "
+            f"(nodes: {response.nodes_count}, streams: {response.streams_count})"
+        )
+        
+        return response
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error converting workflow: {e}")
+        raise HTTPException(status_code=500, detail=f"Conversion error: {str(e)}")
+
+
+@router.post("/validate", response_model=ValidateResponse)
+async def validate_workflow(
+    request: ValidateRequest,
+    session: DbSession,
+    current_user: CurrentActiveUser,
+    droq_service: Annotated[DroqService, Depends(get_droq_service)],
+) -> ValidateResponse:
+    """
+    Validate Droq YAML workflow structure.
+    
+    Args:
+        request: Validation request with YAML content or flow_id
+        session: Database session
+        current_user: Current active user
+        droq_service: Droq service instance
+    
+    Returns:
+        Validation response with errors and warnings
+    """
+    try:
+        # If flow_id provided, verify access
+        if request.flow_id:
+            from sqlmodel import select
+            
+            stmt = select(Flow).where(Flow.id == request.flow_id)
+            result = await session.exec(stmt)
+            flow = result.first()
+            
+            if not flow:
+                raise HTTPException(status_code=404, detail=f"Flow {request.flow_id} not found")
+            
+            if flow.user_id != current_user.id:
+                raise HTTPException(status_code=403, detail="Access denied")
+        
+        # Perform validation
+        response = droq_service.validate_workflow(request)
+        
+        logger.info(
+            f"Validated workflow: valid={response.valid}, "
+            f"errors={len(response.errors)}, warnings={len(response.warnings)}"
+        )
+        
+        return response
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error validating workflow: {e}")
+        raise HTTPException(status_code=500, detail=f"Validation error: {str(e)}")
+
+
+@router.post("/deploy/{flow_id}", response_model=DeployResponse)
+async def deploy_workflow(
+    flow_id: str,
+    request: DeployRequest,
+    session: DbSession,
+    current_user: CurrentActiveUser,
+    droq_service: Annotated[DroqService, Depends(get_droq_service)],
+) -> DeployResponse:
+    """
+    Deploy Droq workflow to infrastructure.
+    
+    Args:
+        flow_id: Flow ID to deploy
+        request: Deployment request
+        session: Database session
+        current_user: Current active user
+        droq_service: Droq service instance
+    
+    Returns:
+        Deployment response with status and artifact paths
+    """
+    try:
+        # Verify flow exists and user has access
+        from sqlmodel import select
+        
+        stmt = select(Flow).where(Flow.id == flow_id)
+        result = await session.exec(stmt)
+        flow = result.first()
+        
+        if not flow:
+            raise HTTPException(status_code=404, detail=f"Flow {flow_id} not found")
+        
+        if flow.user_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        
+        # Set flow_id in request
+        request.flow_id = flow_id
+        
+        # Deploy workflow
+        response = droq_service.deploy_workflow(request)
+        
+        logger.info(f"Deployed workflow {flow_id}: {response.deployment_id}")
+        
+        return response
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error deploying workflow: {e}")
+        raise HTTPException(status_code=500, detail=f"Deployment error: {str(e)}")
+
+
+@router.get("/health")
+async def health_check() -> dict[str, str]:
+    """
+    Health check endpoint for Droq service.
+    
+    Returns:
+        Health status
+    """
+    return {"status": "healthy", "service": "droq"}
+
+
+def _get_logs_client():
+    """Get Loki logs client instance."""
+    # Ensure SDK path is in sys.path (defensive check)
+    _sdk_path = "/app/sdk"
+    if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
+        sys.path.insert(0, _sdk_path)
+    
+    from sdk.api.loki import LokiLogsClient
+    
+    loki_url = os.getenv("LOKI_URL", "http://localhost:3100")
+    namespace = os.getenv("DROQ_NAMESPACE", "droq-workflow")
+    return LokiLogsClient(base_url=loki_url, namespace=namespace)
+
+
+def _get_health_client():
+    """Get Kubernetes health client instance."""
+    # Ensure SDK path is in sys.path (defensive check)
+    _sdk_path = "/app/sdk"
+    if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
+        sys.path.insert(0, _sdk_path)
+    
+    from sdk.api.k8s import K8sHealthClient
+    
+    namespace = os.getenv("DROQ_NAMESPACE", "droq-workflow")
+    return K8sHealthClient(namespace=namespace)
+
+
+@router.get("/workflows/{workflow_name}/status")
+async def get_workflow_status_with_logs(
+    workflow_name: str,
+    user_id: Annotated[str, Query(description="User ID")],
+    current_user: CurrentActiveUser,
+    limit: Annotated[int, Query(description="Number of log entries per agent", ge=1, le=100)] = 10,
+    since: Annotated[str, Query(description="Time range for logs (e.g., '15m', '1h')")] = "30m",
+) -> dict:
+    """
+    Get health status and latest logs for all pods in a workflow.
+    
+    Returns both health and logs in a single response for efficiency.
+    
+    Args:
+        workflow_name: Name of the workflow
+        user_id: User ID (should match current_user.id)
+        current_user: Current authenticated user
+        limit: Number of latest log entries per agent
+        since: Time range for logs (e.g., '15m', '1h', '2h')
+    
+    Returns:
+        Combined health and logs data for all agents
+    """
+    try:
+        # Verify user access
+        if str(current_user.id) != user_id:
+            raise HTTPException(status_code=403, detail="Access denied")
+        
+        # Initialize clients
+        logs_client = _get_logs_client()
+        health_client = _get_health_client()
+        
+        # Get health status for all agents
+        workflow_health = health_client.get_workflow_health(user_id, workflow_name)
+        
+        # Get logs for each agent
+        result = {
+            "workflow_name": workflow_name,
+            "user_id": user_id,
+            "agents": {},
+            "summary": {
+                "total_agents": len(workflow_health),
+                "healthy": sum(1 for h in workflow_health.values() if h.overall_status == "healthy"),
+                "degraded": sum(1 for h in workflow_health.values() if h.overall_status == "degraded"),
+                "unhealthy": sum(1 for h in workflow_health.values() if h.overall_status == "unhealthy"),
+            }
+        }
+        
+        # Combine health and logs for each agent
+        # Ensure SDK path is in sys.path (defensive check)
+        _sdk_path = "/app/sdk"
+        if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
+            sys.path.insert(0, _sdk_path)
+        
+        from sdk.api.interfaces import LogsQuery
+        
+        for agent_name, agent_health in workflow_health.items():
+            agent_data = {
+                "health": {
+                    "status": agent_health.overall_status,
+                    "pods": [
+                        {
+                            "name": pod.pod_name,
+                            "phase": pod.phase,
+                            "ready": pod.ready,
+                            "ready_containers": pod.ready_containers,
+                            "total_containers": pod.total_containers,
+                            "restarts": pod.restarts,
+                            "age_seconds": pod.age_seconds,
+                        }
+                        for pod in agent_health.pods
+                    ]
+                },
+                "logs": {}
+            }
+            
+            # Get logs for each container in this agent
+            containers = logs_client.list_containers(user_id, workflow_name, agent_name)
+            for container in containers:
+                try:
+                    query = LogsQuery(
+                        user_id=user_id,
+                        workflow_name=workflow_name,
+                        agent_name=agent_name,
+                        container=container,
+                        since=since,
+                        limit=limit
+                    )
+                    logs = logs_client.query(query)
+                    
+                    agent_data["logs"][container] = [
+                        {
+                            "timestamp": entry.ts,
+                            "line": entry.line,
+                            "pod": entry.pod,
+                            "container": entry.container,
+                        }
+                        for entry in logs
+                    ]
+                except Exception as e:
+                    logger.warning(f"Failed to get logs for {agent_name}/{container}: {e}")
+                    agent_data["logs"][container] = []
+            
+            result["agents"][agent_name] = agent_data
+        
+        return JSONResponse(content=result)
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error getting workflow status with logs: {e}")
+        raise HTTPException(status_code=500, detail=f"Error retrieving workflow status: {str(e)}")
+

@@ -112,6 +112,45 @@ class DroqWorkflowBuilder:
         """Sanitize agent name for Kubernetes compatibility"""
         return name.replace('_', '-')
     
+    def _resolve_agent_directory(self, agent_dir_name: str) -> str:
+        """Dynamically resolve the actual agent directory name.
+        
+        Tries multiple strategies:
+        1. Exact match with directory name
+        2. Check filesystem for existing directories
+        3. Common abbreviation patterns
+        4. Fallback to sanitized name
+        """
+        agents_base = Path("agents")
+        
+        # Strategy 1: Check if exact name exists
+        if (agents_base / agent_dir_name).exists():
+            return agent_dir_name
+        
+        # Strategy 2: Search for matching directories in agents/
+        if agents_base.exists():
+            # Try to find directory that matches agent name patterns
+            for candidate_dir in agents_base.iterdir():
+                if not candidate_dir.is_dir():
+                    continue
+                dir_name = candidate_dir.name.lower()
+                # Check if agent name starts with directory name or vice versa
+                # This catches cases like "multiply" -> "mul", "modulo" -> "mod"
+                if (dir_name.startswith(agent_dir_name[:3]) or 
+                    agent_dir_name.startswith(dir_name[:3])):
+                    # Verify it's a compute agent directory (has Dockerfile)
+                    if (candidate_dir / "Dockerfile").exists():
+                        return candidate_dir.name
+        
+        # Strategy 3: Try common abbreviation patterns (first 3 chars)
+        if len(agent_dir_name) > 3:
+            abbrev = agent_dir_name[:3]
+            if (agents_base / abbrev).exists() and (agents_base / abbrev / "Dockerfile").exists():
+                return abbrev
+        
+        # Strategy 4: Fallback - sanitize and return (let build fail if wrong)
+        return agent_dir_name.replace('_', '-')
+    
     def _parse_agent_node(self, node: Dict[str, Any]) -> AgentConfig:
         """Parse a single agent node from flow.yml"""
         name = node['name']
@@ -150,6 +189,50 @@ class DroqWorkflowBuilder:
         
         # Extract other configurations
         source_code = node.get('source_code', {})
+        
+        # Fix source_code paths dynamically based on agent type
+        if source_code:
+            source_path = source_code.get('path', '')
+            dockerfile = source_code.get('docker', {}).get('dockerfile', '')
+            
+            # Fix compute agents - resolve from placeholder to actual directory
+            if agent_type == 'compute':
+                if 'compute' in source_path or 'compute' in dockerfile:
+                    # Derive directory name from agent operation or name
+                    agent_dir_name = operation.lower() if operation else name.lower()
+                    agent_dir = self._resolve_agent_directory(agent_dir_name)
+                    
+                    source_code = {
+                        "path": f"./agents/{agent_dir}",
+                        "type": "local",
+                        "docker": {
+                            "type": "file",
+                            "dockerfile": f"./agents/{agent_dir}/Dockerfile"
+                        }
+                    }
+            
+            # Fix operators - ensure they all resolve to sdk/operators
+            elif agent_type in ['condition', 'merge', 'split']:
+                # Check if path is missing, incorrect, or doesn't point to sdk/operators
+                # Normalize path for comparison (remove ./ and /)
+                normalized_path = source_path.replace('./', '').replace('/', '')
+                is_correct_path = (normalized_path == 'sdkoperators' or 
+                                 source_path.endswith('sdk/operators') or
+                                 source_path == 'sdk/operators')
+                
+                if not source_path or not is_correct_path:
+                    # Verify sdk/operators exists
+                    operators_path = Path("sdk/operators/Dockerfile")
+                    if operators_path.exists():
+                        source_code = {
+                            "path": "./sdk/operators",
+                            "type": "local",
+                            "docker": {
+                                "type": "file",
+                                "dockerfile": "./sdk/operators/Dockerfile"
+                            }
+                        }
+        
         config = node.get('config', {})
         dependencies = node.get('dependencies', {})
         
@@ -371,7 +454,8 @@ class DroqWorkflowBuilder:
                 "name": self.workflow_config.namespace,
                 "labels": {
                     "app": self.workflow_config.name,
-                    "version": self.workflow_config.version
+                    "version": self.workflow_config.version,
+                    "dapr.io/enabled": "true"  # Enable Dapr sidecar injection for this namespace
                 }
             }
         }
@@ -383,7 +467,7 @@ class DroqWorkflowBuilder:
         """Generate infrastructure manifests (NATS, Redis, Zipkin, Dapr Dashboard, Loki, Alloy, Grafana)"""
         manifests = []
         
-        # Dapr Dashboard ServiceAccount and RBAC
+        # Dapr Dashboard ServiceAccount and RBAC (cluster-wide read)
         dashboard_serviceaccount = {
             "apiVersion": "v1",
             "kind": "ServiceAccount",
@@ -392,40 +476,23 @@ class DroqWorkflowBuilder:
                 "namespace": self.workflow_config.namespace
             }
         }
-        
-        dashboard_role = {
+        # ClusterRole with read across namespaces for core, apps, and Dapr CRDs
+        dashboard_clusterrole = {
             "apiVersion": "rbac.authorization.k8s.io/v1",
-            "kind": "Role",
-            "metadata": {
-                "name": "dapr-dashboard",
-                "namespace": self.workflow_config.namespace
-            },
+            "kind": "ClusterRole",
+            "metadata": {"name": "dapr-dashboard-reader"},
             "rules": [
-                {
-                    "apiGroups": [""],
-                    "resources": ["*"],
-                    "verbs": ["get", "list", "watch"]
-                }
+                {"apiGroups": [""], "resources": ["pods", "services", "endpoints", "namespaces"], "verbs": ["get", "list", "watch"]},
+                {"apiGroups": ["apps"], "resources": ["deployments", "replicasets"], "verbs": ["get", "list", "watch"]},
+                {"apiGroups": ["dapr.io"], "resources": ["components", "configurations", "subscriptions"], "verbs": ["get", "list", "watch"]}
             ]
         }
-        
-        dashboard_rolebinding = {
+        dashboard_clusterrolebinding = {
             "apiVersion": "rbac.authorization.k8s.io/v1",
-            "kind": "RoleBinding",
-            "metadata": {
-                "name": "dapr-dashboard",
-                "namespace": self.workflow_config.namespace
-            },
-            "roleRef": {
-                "apiGroup": "rbac.authorization.k8s.io",
-                "kind": "Role",
-                "name": "dapr-dashboard"
-            },
-            "subjects": [{
-                "kind": "ServiceAccount",
-                "name": "dapr-dashboard",
-                "namespace": self.workflow_config.namespace
-            }]
+            "kind": "ClusterRoleBinding",
+            "metadata": {"name": f"dapr-dashboard-reader-{self.workflow_config.namespace}"},
+            "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "dapr-dashboard-reader"},
+            "subjects": [{"kind": "ServiceAccount", "name": "dapr-dashboard", "namespace": self.workflow_config.namespace}]
         }
         
         # NATS Server
@@ -582,7 +649,8 @@ class DroqWorkflowBuilder:
                             "image": "daprio/dashboard:latest",
                             "ports": [{"containerPort": 8080}],
                             "env": [
-                                {"name": "KUBERNETES_NAMESPACE", "value": self.workflow_config.namespace}
+                                {"name": "KUBERNETES_NAMESPACE", "value": self.workflow_config.namespace},
+                                {"name": "DAPR_CONTROLPLANE_NAMESPACE", "value": "dapr-system"}
                             ],
                             "resources": {
                                 "requests": {"memory": "128Mi", "cpu": "100m"},
@@ -697,8 +765,13 @@ limits_config:
                 "namespace": self.workflow_config.namespace
             },
             "spec": {
+                "type": "NodePort",
                 "selector": {"app": "loki"},
-                "ports": [{"port": 3100, "targetPort": 3100}]
+                "ports": [{
+                    "port": 3100,
+                    "targetPort": 3100,
+                    "nodePort": 30310
+                }]
             }
         }
         
@@ -991,7 +1064,7 @@ loki.source.kubernetes "pods" {{
         }
         
         manifests.extend([
-            dashboard_serviceaccount, dashboard_role, dashboard_rolebinding,
+            dashboard_serviceaccount, dashboard_clusterrole, dashboard_clusterrolebinding,
             alloy_serviceaccount, alloy_clusterrole, alloy_clusterrolebinding,
             nats_deployment, nats_service, 
             redis_deployment, redis_service, 
@@ -1143,7 +1216,12 @@ monitor_port: 8222
                     "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
                     "template": {
                         "metadata": {
-                            "labels": {"app": f"droq-{sanitized_name}"},
+                        "labels": {
+                            "app": f"droq-{sanitized_name}",
+                            "droq.workflows/name": self.workflow_config.name,
+                            "droq.agents/name": sanitized_name,
+                            "droq.agents/type": source.type,
+                        },
                             "annotations": {
                                 "dapr.io/enabled": "true",
                                 "dapr.io/app-id": f"droq-{sanitized_name}",
@@ -1156,7 +1234,7 @@ monitor_port: 8222
                             "containers": [{
                                 "name": sanitized_name,
                                 "image": "droq-source:latest",
-                                "imagePullPolicy": "Never",
+                            "imagePullPolicy": "IfNotPresent",
                                 "ports": [{"containerPort": 8000 + i}],
                                 "env": [
                                     {"name": "DAPR_APP_ID", "value": f"droq-{sanitized_name}"},
@@ -1219,7 +1297,12 @@ monitor_port: 8222
                     "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
                     "template": {
                         "metadata": {
-                            "labels": {"app": f"droq-{sanitized_name}"},
+                        "labels": {
+                            "app": f"droq-{sanitized_name}",
+                            "droq.workflows/name": self.workflow_config.name,
+                            "droq.agents/name": sanitized_name,
+                            "droq.agents/type": compute.type,
+                        },
                             "annotations": {
                                 "dapr.io/enabled": "true",
                                 "dapr.io/app-id": f"droq-{sanitized_name}",
@@ -1231,8 +1314,8 @@ monitor_port: 8222
                         "spec": {
                             "containers": [{
                                 "name": sanitized_name,
-                                "image": f"droq-agent-{compute.operation}:latest",
-                                "imagePullPolicy": "Never",
+                                "image": f"droq-{sanitized_name}:latest",
+                                "imagePullPolicy": "IfNotPresent",
                                 "ports": [{"containerPort": 8000 + i}],
                                 "env": [
                                     {"name": "DAPR_APP_ID", "value": f"droq-{sanitized_name}"},
@@ -1292,7 +1375,12 @@ monitor_port: 8222
                     "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
                     "template": {
                         "metadata": {
-                            "labels": {"app": f"droq-{sanitized_name}"},
+                        "labels": {
+                            "app": f"droq-{sanitized_name}",
+                            "droq.workflows/name": self.workflow_config.name,
+                            "droq.agents/name": sanitized_name,
+                            "droq.agents/type": sink.type,
+                        },
                             "annotations": {
                                 "dapr.io/enabled": "true",
                                 "dapr.io/app-id": f"droq-{sanitized_name}",
@@ -1305,7 +1393,7 @@ monitor_port: 8222
                             "containers": [{
                                 "name": sanitized_name,
                                 "image": "droq-sink:latest",
-                                "imagePullPolicy": "Never",
+                            "imagePullPolicy": "IfNotPresent",
                                 "ports": [{"containerPort": 8000 + i}],
                                 "env": [
                                     {"name": "DAPR_APP_ID", "value": f"droq-{sanitized_name}"},
@@ -1365,7 +1453,12 @@ monitor_port: 8222
                     "selector": {"matchLabels": {"app": f"droq-{sanitized_name}"}},
                     "template": {
                         "metadata": {
-                            "labels": {"app": f"droq-{sanitized_name}"},
+                        "labels": {
+                            "app": f"droq-{sanitized_name}",
+                            "droq.workflows/name": self.workflow_config.name,
+                            "droq.agents/name": sanitized_name,
+                            "droq.agents/type": operator.type,
+                        },
                             "annotations": {
                                 "dapr.io/enabled": "true",
                                 "dapr.io/app-id": f"droq-{sanitized_name}",
@@ -1378,7 +1471,7 @@ monitor_port: 8222
                             "containers": [{
                                 "name": sanitized_name,
                                 "image": "droq-operators:latest",
-                                "imagePullPolicy": "Never",
+                                "imagePullPolicy": "IfNotPresent",
                                 "ports": [{"containerPort": 8000 + i}],
                                 "env": [
                                     {"name": "DAPR_APP_ID", "value": f"droq-{sanitized_name}"},
@@ -1422,6 +1515,35 @@ monitor_port: 8222
     
     def _generate_orchestrator(self, k8s_dir: Path):
         """Generate workflow orchestrator manifest"""
+        # Create ConfigMap with the full converted workflow YAML content
+        try:
+            with open(self.flow_file, 'r') as f:
+                workflow_yaml_content = f.read()
+        except Exception:
+            workflow_yaml_content = ""
+
+        # Ensure multiline content is emitted as literal block (no \n escapes)
+        class _LiteralString(str):
+            pass
+        def _literal_representer(dumper, data):
+            return dumper.represent_scalar('tag:yaml.org,2002:str', data, style='|')
+        try:
+            yaml.add_representer(_LiteralString, _literal_representer)
+        except Exception:
+            pass
+        literal_workflow = _LiteralString(workflow_yaml_content)
+
+        workflow_config_cm = {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": f"{self.workflow_config.name}-config",
+                "namespace": self.workflow_config.namespace
+            },
+            "data": {
+                "workflow": literal_workflow
+            }
+        }
         orchestrator = {
             "apiVersion": "apps/v1",
             "kind": "Deployment",
@@ -1441,24 +1563,30 @@ monitor_port: 8222
                             "dapr.io/app-id": "droq-workflow-orchestrator",
                             "dapr.io/app-port": "8000",
                             "dapr.io/config": "dapr-config",
-                            "dapr.io/log-level": "info"
+                            "dapr.io/log-level": "info",
+                            "dapr.io/enable-app-health-check": "true",
+                            "dapr.io/app-health-check-path": "/healthz",
+                            "dapr.io/app-health-probe-interval-seconds": "5",
+                            "dapr.io/app-health-probe-timeout-seconds": "2",
+                            "dapr.io/app-health-threshold": "3"
                         }
                     },
                     "spec": {
                         "containers": [{
                             "name": "workflow-orchestrator",
-                            "image": "droq-workflow-orchestrator:latest",
-                            "imagePullPolicy": "Never",
+                            "image": f"droq-{self.workflow_config.name}-orchestrator:latest",
+                            "imagePullPolicy": "IfNotPresent",
+                            "command": ["python", "-m", "sdk.orchestrator"],
                             "ports": [{"containerPort": 8000}],
                             "env": [
                                 {"name": "DAPR_APP_ID", "value": "droq-workflow-orchestrator"},
                                 {"name": "DAPR_APP_PORT", "value": "8000"},
-                                {"name": "NATS_URL", "value": "nats://droq-nats-server:4222"}
+                                {"name": "NATS_URL", "value": "nats://droq-nats-server:4222"},
+                                {"name": "FLOW_YAML_DIR", "value": "/app/workflow"}
                             ],
                             "volumeMounts": [{
                                 "name": "workflow-config",
-                                "mountPath": "/app/flow.yml",
-                                "subPath": "flow.yml"
+                                "mountPath": "/app/workflow"
                             }],
                             "resources": {
                                 "requests": {"memory": "256Mi", "cpu": "200m"},
@@ -1488,7 +1616,7 @@ monitor_port: 8222
         }
         
         with open(k8s_dir / "workflow-orchestrator.yaml", 'w') as f:
-            yaml.dump_all([orchestrator, service], f, default_flow_style=False)
+            yaml.dump_all([workflow_config_cm, orchestrator, service], f, default_flow_style=False)
     
     def _generate_dapr_components(self, k8s_dir: Path):
         """Generate Dapr components configuration"""
@@ -1567,32 +1695,52 @@ echo "🐳 Building Docker Images for {self.workflow_config.name} Workflow..."
         for source in sources:
             sanitized_name = self._sanitize_name(source.name)
             build_script += f"""
+if docker image inspect droq-source:latest >/dev/null 2>&1; then
+    echo "✓ droq-source:latest already exists, skipping build"
+else
 echo "📡 Building {source.name} agent image..."
-docker build -t droq-source:latest -f {source.source_code['docker']['dockerfile']} .
+    docker build --no-cache -t droq-source:latest -f {source.source_code['docker']['dockerfile']} .
+fi
 """
         
         computes = [a for a in self.workflow_config.agents if a.type == 'compute']
         for compute in computes:
             sanitized_name = self._sanitize_name(compute.name)
             build_script += f"""
+if docker image inspect droq-{sanitized_name}:latest >/dev/null 2>&1; then
+    echo "✓ droq-{sanitized_name}:latest already exists, skipping build"
+else
 echo "🧮 Building {compute.name} agent image..."
-docker build -t droq-{sanitized_name}:latest -f {compute.source_code['docker']['dockerfile']} .
+    docker build --no-cache -t droq-{sanitized_name}:latest -f {compute.source_code['docker']['dockerfile']} .
+fi
 """
         
         sinks = [a for a in self.workflow_config.agents if a.type == 'stream-sink']
         for sink in sinks:
             sanitized_name = self._sanitize_name(sink.name)
             build_script += f"""
+if docker image inspect droq-sink:latest >/dev/null 2>&1; then
+    echo "✓ droq-sink:latest already exists, skipping build"
+else
 echo "📤 Building {sink.name} agent image..."
-docker build -t droq-sink:latest -f {sink.source_code['docker']['dockerfile']} .
+    docker build --no-cache -t droq-sink:latest -f {sink.source_code['docker']['dockerfile']} .
+fi
 """
         
         build_script += f"""
+if docker image inspect droq-operators:latest >/dev/null 2>&1; then
+    echo "✓ droq-operators:latest already exists, skipping build"
+else
 echo "⚙️ Building operators image..."
-docker build -t droq-operators:latest -f sdk/operators/Dockerfile .
+    docker build --no-cache -t droq-operators:latest -f sdk/operators/Dockerfile .
+fi
 
+if docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
+    echo "✓ droq-{self.workflow_config.name}-orchestrator:latest already exists, skipping build"
+else
 echo "🎯 Building workflow orchestrator image..."
-docker build -t droq-{self.workflow_config.name}-orchestrator:latest -f docker/Dockerfile.workflow-orchestrator .
+    docker build --no-cache -t droq-{self.workflow_config.name}-orchestrator:latest -f docker/Dockerfile.workflow-orchestrator .
+fi
 
 echo "✅ All Docker images built successfully!"
 """
@@ -1711,27 +1859,27 @@ echo "================================================"
 
 # Check pod status
 echo "📊 Pod Status:"
-kubectl get pods -n droq-workflow
+kubectl get pods -n $NAMESPACE
 
 echo ""
 echo "🔗 Services:"
-kubectl get svc -n droq-workflow
+kubectl get svc -n $NAMESPACE
 
 echo ""
 echo "📋 ConfigMaps:"
-kubectl get configmap -n droq-workflow
+kubectl get configmap -n $NAMESPACE
 
 echo ""
 echo "🌐 Dapr Components:"
-kubectl get component -n droq-workflow
+kubectl get component -n $NAMESPACE
 
 echo ""
 echo "⚙️ Dapr Configuration:"
-kubectl get configuration -n droq-workflow
+kubectl get configuration -n $NAMESPACE
 
 echo ""
 echo "📈 NATS Stream Info:"
-kubectl run nats-monitor --image=curlimages/curl --rm --restart=Never -n droq-workflow -- curl -s http://droq-nats-server:8222/jsz | jq '.'
+kubectl run nats-monitor --image=curlimages/curl --rm --restart=Never -n $NAMESPACE -- curl -s http://droq-nats-server:8222/jsz | jq '.'
 
 echo ""
 echo "🎯 Agent Logs (last 5 lines each):"
@@ -1742,7 +1890,7 @@ echo "🎯 Agent Logs (last 5 lines each):"
             sanitized_name = self._sanitize_name(agent.name)
             monitoring_script += f"""
 echo "--- {agent.name} ({agent.type}) ---"
-kubectl logs -n droq-workflow deployment/droq-{sanitized_name} --tail=5 2>/dev/null || echo "No logs available"
+kubectl logs -n $NAMESPACE deployment/droq-{sanitized_name} --tail=5 2>/dev/null || echo "No logs available"
 """
         
         with open(scripts_dir / "monitor.sh", 'w') as f:
@@ -1751,24 +1899,206 @@ kubectl logs -n droq-workflow deployment/droq-{sanitized_name} --tail=5 2>/dev/n
     
     def _generate_workflow_management_script(self, scripts_dir: Path):
         """Generate workflow management script"""
+        ns_line = "NAMESPACE=\"droq-workflow\""
+        # Precompute compute images for kind load
+        compute_images = []
+        try:
+            for a in self.workflow_config.agents:
+                if a.type == 'compute':
+                    compute_images.append(f"droq-{self._sanitize_name(a.name)}:latest")
+        except Exception:
+            compute_images = []
+        compute_kind_load_snippet = "".join([f"            kind load docker-image {img} --name \"$CL\" || true\n" for img in compute_images])
         management_script = f"""#!/bin/bash
 # Workflow management script for {self.workflow_config.name}
 # Generated by Droq Workflow Builder SDK
 
 WORKFLOW_NAME="{self.workflow_config.name}"
-NAMESPACE="droq-workflow"
+# Namespace: allow override via env var, default to workflow-scoped
+{ns_line}
+
+# Determine script dir for pid storage
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" &> /dev/null && pwd)"
+PF_DIR="$SCRIPT_DIR/.pf"
 
 case "$1" in
     "start")
         echo "🚀 Starting {self.workflow_config.name} workflow..."
-        # Create namespace first
-        kubectl create namespace droq-workflow
-        # Apply infrastructure first
-        K8S_DIR="../k8s"
+        
+        # Check kubectl connectivity and fix context if needed
+        echo "🔍 Checking Kubernetes connectivity..."
+        if ! kubectl cluster-info &>/dev/null; then
+            echo "⚠️  Current kubectl context is not accessible. Trying to find available cluster..."
+            # Try docker-desktop first (most common)
+            if kubectl --context=docker-desktop cluster-info &>/dev/null 2>&1; then
+                echo "✅ Switching to docker-desktop context..."
+                kubectl config use-context docker-desktop
+            # Try other kind clusters
+            elif command -v kind >/dev/null 2>&1; then
+                KIND_CLUSTERS=$(kind get clusters 2>/dev/null || echo "")
+                if [ -n "$KIND_CLUSTERS" ]; then
+                    FIRST_CLUSTER=$(echo "$KIND_CLUSTERS" | head -n1)
+                    KIND_CONTEXT="kind-$FIRST_CLUSTER"
+                    if kubectl --context="$KIND_CONTEXT" cluster-info &>/dev/null 2>&1; then
+                        echo "✅ Switching to kind cluster context: $KIND_CONTEXT"
+                        kubectl config use-context "$KIND_CONTEXT"
+                    fi
+                fi
+            fi
+            
+            # Final check - if still can't connect, error out
+            if ! kubectl cluster-info &>/dev/null 2>&1; then
+                echo "❌ ERROR: Cannot connect to any Kubernetes cluster!" >&2
+                echo "   Available contexts:" >&2
+                kubectl config get-contexts >&2
+                echo "" >&2
+                echo "   Please:" >&2
+                echo "   1. Ensure Docker Desktop is running (for docker-desktop context), OR" >&2
+                echo "   2. Create a kind cluster: kind create cluster --name droq-workflow" >&2
+                echo "   3. Or switch to a valid context: kubectl config use-context <context-name>" >&2
+                exit 1
+            fi
+        fi
+        echo "✅ Kubernetes cluster is accessible"
+        
+        echo "🐳 Ensuring orchestrator image exists locally..."
+        # Check if orchestrator image already exists
+        if docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
+          echo "✓ Orchestrator image droq-{self.workflow_config.name}-orchestrator:latest already exists, skipping build"
+        else
+          # Build orchestrator image with the expected tag from the repo root
+          # scripts dir => artifacts/<wf>/scripts; go three levels up to repo root
+          REPO_ROOT="$(cd -- "$(dirname -- "$0")"/../../.. && pwd)"
+          SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" &> /dev/null && pwd)"
+          echo "📁 Orchestrator build context: $REPO_ROOT"
+          # Use buildx --load to ensure the image is available to the node runtime
+          docker buildx create --use >/dev/null 2>&1 || true
+          docker buildx build --load -t droq-{self.workflow_config.name}-orchestrator:latest -f "$REPO_ROOT/docker/Dockerfile.workflow-orchestrator" "$REPO_ROOT"
+          # Verify image exists locally; fail fast if not
+          if ! docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
+            echo "❌ Orchestrator image droq-{self.workflow_config.name}-orchestrator:latest not found locally after build" >&2
+            exit 1
+          fi
+        fi
+        # Load the image into kind clusters (so nodes can pull it without a registry)
+        if command -v kind >/dev/null 2>&1; then
+          echo "🐳 Detected kind. Loading orchestrator image into kind clusters..."
+          for CL in $(kind get clusters 2>/dev/null); do
+            echo "➡️  Loading image into kind cluster: $CL"
+            kind load docker-image droq-{self.workflow_config.name}-orchestrator:latest --name "$CL" || true
+          done
+        fi
+
+        echo "🛠️ Building agent images..."
+        bash "$SCRIPT_DIR/build.sh"
+
+        # Load common agent images into kind clusters
+        if command -v kind >/dev/null 2>&1; then
+          for CL in $(kind get clusters 2>/dev/null); do
+            echo "➡️  Loading agent images into kind cluster: $CL"
+            for IMG in droq-source:latest droq-sink:latest droq-operators:latest; do
+              kind load docker-image "$IMG" --name "$CL" || true
+            done
+          done
+        fi
+
+        # Load compute images (one per compute) into kind clusters
+        if command -v kind >/dev/null 2>&1; then
+          for CL in $(kind get clusters 2>/dev/null); do
+{compute_kind_load_snippet}          done
+        fi
+        # Check if Dapr is installed, install if not
+        if ! kubectl get namespace dapr-system >/dev/null 2>&1; then
+          echo "📦 Dapr not found. Installing Dapr..."
+          if command -v dapr >/dev/null 2>&1; then
+            dapr init -k --runtime-version 1.13.0 || dapr init -k || echo "⚠️  Failed to install Dapr via CLI"
+          else
+            echo "⚠️  Dapr CLI not found. Please install Dapr manually: https://docs.dapr.io/getting-started/install-dapr-cli/"
+            echo "   Or use Helm: helm repo add dapr https://dapr.github.io/helm-charts/ && helm upgrade --install dapr dapr/dapr --namespace dapr-system --create-namespace"
+          fi
+          echo "⏳ Waiting for Dapr sidecar injector to be ready..."
+          for i in {{1..60}}; do
+            if kubectl get pods -n dapr-system -l app=dapr-sidecar-injector --field-selector=status.phase=Running 2>/dev/null | grep -q Running; then
+              echo "✅ Dapr sidecar injector is ready"
+              break
+            fi
+            sleep 2
+          done
+        fi
+        
+        # Create namespace first (idempotent) and wait until it's ready
+        kubectl get namespace $NAMESPACE >/dev/null 2>&1 || kubectl create namespace $NAMESPACE || true
+        # Ensure namespace has Dapr injection label (required for sidecar injection)
+        kubectl label namespace $NAMESPACE dapr.io/enabled=true --overwrite 2>/dev/null || true
+        echo "⏳ Waiting for namespace $NAMESPACE to be Active..."
+        for i in {{1..60}}; do
+          PHASE=$(kubectl get ns $NAMESPACE -o jsonpath='{{.status.phase}}' 2>/dev/null || echo "Pending")
+          if [ "$PHASE" = "Active" ]; then echo "✅ Namespace $NAMESPACE is Active"; break; fi
+          sleep 2
+        done
+        # Locate repo root and k8s directory
+        # Use generated manifests under artifacts workflow directory
+        K8S_DIR="$SCRIPT_DIR/../k8s"
         kubectl apply -f $K8S_DIR/dapr-config.yaml
         kubectl apply -f $K8S_DIR/nats-config.yaml
         kubectl apply -f $K8S_DIR/infrastructure.yaml
         kubectl apply -f $K8S_DIR/dapr-components.yaml
+        # Nuke any stale orchestrator resources to clear old imagePullPolicy/RS
+        kubectl delete deploy -n $NAMESPACE droq-workflow-orchestrator --ignore-not-found
+        kubectl delete rs -n $NAMESPACE -l app=droq-workflow-orchestrator --ignore-not-found
+        kubectl delete pod -n $NAMESPACE -l app=droq-workflow-orchestrator --ignore-not-found
+        # Apply orchestrator deployment and wait for rollout
+        kubectl apply -f $K8S_DIR/workflow-orchestrator.yaml
+        echo "⏳ Waiting for orchestrator rollout..."
+        if ! kubectl rollout status -n $NAMESPACE deploy/droq-workflow-orchestrator --timeout=180s; then
+          echo "❌ Orchestrator failed to roll out. Showing describe and recent events:"
+          kubectl describe -n $NAMESPACE deploy/droq-workflow-orchestrator || true
+          P=$(kubectl get pods -n $NAMESPACE -l app=droq-workflow-orchestrator -o jsonpath='{{.items[0].metadata.name}}' 2>/dev/null || echo "")
+          if [ -n "$P" ]; then
+            kubectl describe -n $NAMESPACE pod "$P" | tail -n 200 || true
+          fi
+        fi
+        
+        echo "⏳ Waiting for NATS to become ready..."
+        kubectl rollout status -n $NAMESPACE deployment/droq-nats-server --timeout=180s || true
+
+        echo "🌊 Initializing NATS streams inside the cluster..."
+        kubectl delete pod stream-init -n $NAMESPACE --ignore-not-found
+        kubectl run stream-init -n $NAMESPACE --image=python:3.12-alpine --restart=Never -- /bin/sh -c "pip install --no-cache-dir nats-py >/dev/null 2>&1 && python - <<'PY'
+import asyncio
+import nats
+
+WORKFLOW = "{self.workflow_config.name}"
+SUBJECT_PREFIX = "streams.droq.{self.workflow_config.name}.local.public."
+STREAM_NAME = "WORKFLOW_{self.workflow_config.name}"
+
+async def main():
+    try:
+        nc = await nats.connect('nats://droq-nats-server:4222')
+        js = nc.jetstream()
+        subjects = [SUBJECT_PREFIX + '*>']
+        async def ensure(name, subs):
+            try:
+                await js.stream_info(name)
+                print('✅ Stream ' + name + ' already exists')
+            except Exception:
+                await js.add_stream(name=name, subjects=subs)
+                print('✅ Created stream: ' + name + ' with subjects ' + str(subs))
+
+        # Ensure only current workflow stream exists (no hardcoded legacy names)
+        await ensure(STREAM_NAME, subjects)
+        await nc.close()
+    except Exception as e:
+        print('❌ Failed to init streams: ' + str(e))
+        raise
+
+asyncio.run(main())
+PY"
+        # Show init logs and cleanup
+        kubectl logs -n $NAMESPACE pod/stream-init --tail=200 2>/dev/null || true
+        kubectl delete pod stream-init -n $NAMESPACE --ignore-not-found
+
+        # Now apply metadata and agent manifests
         kubectl apply -f $K8S_DIR/metadata-configmaps.yaml
         kubectl apply -f $K8S_DIR/source-agents.yaml
         kubectl apply -f $K8S_DIR/compute-agents.yaml
@@ -1776,13 +2106,29 @@ case "$1" in
         kubectl apply -f $K8S_DIR/sink-agents.yaml
         echo "✅ Workflow started!"
         echo ""
-        echo "🌐 To access services:"
-        echo "   - Grafana: kubectl port-forward -n $NAMESPACE svc/grafana 30140:3000"
-        echo "   - Dapr Dashboard: kubectl port-forward -n $NAMESPACE svc/dapr-dashboard 8080:8080"
+        # Start port-forwards in background if not running
+        mkdir -p "$PF_DIR"
+        # Dapr Dashboard → localhost:8080
+        if [ ! -f "$PF_DIR/dapr-dashboard.pid" ] || ! kill -0 $(cat "$PF_DIR/dapr-dashboard.pid") 2>/dev/null; then
+          (nohup kubectl -n $NAMESPACE port-forward svc/dapr-dashboard 8080:8080 >/dev/null 2>&1 & echo $! > "$PF_DIR/dapr-dashboard.pid") || true
+        fi
+        # Grafana → localhost:3000
+        if [ ! -f "$PF_DIR/grafana.pid" ] || ! kill -0 $(cat "$PF_DIR/grafana.pid") 2>/dev/null; then
+          (nohup kubectl -n $NAMESPACE port-forward svc/grafana 3000:3000 >/dev/null 2>&1 & echo $! > "$PF_DIR/grafana.pid") || true
+        fi
+        echo "🌐 Dashboards available:"
+        echo "   - Dapr Dashboard: http://localhost:8080"
+        echo "   - Grafana: http://localhost:3000"
         echo ""
         ;;
     "stop")
         echo "🛑 Stopping {self.workflow_config.name} workflow..."
+        # Stop port-forwards
+        if [ -d "$PF_DIR" ]; then
+          [ -f "$PF_DIR/dapr-dashboard.pid" ] && kill $(cat "$PF_DIR/dapr-dashboard.pid") 2>/dev/null || true
+          [ -f "$PF_DIR/grafana.pid" ] && kill $(cat "$PF_DIR/grafana.pid") 2>/dev/null || true
+          rm -rf "$PF_DIR" 2>/dev/null || true
+        fi
         kubectl delete namespace $NAMESPACE
         echo "✅ Workflow stopped!"
         ;;
@@ -1793,8 +2139,33 @@ case "$1" in
         $0 start
         ;;
     "status")
+        # Check kubectl connectivity and fix context if needed
+        if ! kubectl cluster-info &>/dev/null 2>&1; then
+            echo "⚠️  Current kubectl context is not accessible. Trying to find available cluster..."
+            if kubectl --context=docker-desktop cluster-info &>/dev/null 2>&1; then
+                kubectl config use-context docker-desktop
+            elif command -v kind >/dev/null 2>&1; then
+                KIND_CLUSTERS=$(kind get clusters 2>/dev/null || echo "")
+                if [ -n "$KIND_CLUSTERS" ]; then
+                    FIRST_CLUSTER=$(echo "$KIND_CLUSTERS" | head -n1)
+                    KIND_CONTEXT="kind-$FIRST_CLUSTER"
+                    if kubectl --context="$KIND_CONTEXT" cluster-info &>/dev/null 2>&1; then
+                        kubectl config use-context "$KIND_CONTEXT"
+                    fi
+                fi
+            fi
+            if ! kubectl cluster-info &>/dev/null 2>&1; then
+                echo "❌ ERROR: Cannot connect to any Kubernetes cluster!" >&2
+                exit 1
+            fi
+        fi
+        
         echo "📊 {self.workflow_config.name} workflow status:"
         kubectl get pods -n $NAMESPACE
+        echo ""
+        echo "🌐 Dashboards:"
+        echo "   - Dapr Dashboard: http://localhost:8080"
+        echo "   - Grafana: http://localhost:3000"
         ;;
     "logs")
         echo "📋 {self.workflow_config.name} workflow logs:"

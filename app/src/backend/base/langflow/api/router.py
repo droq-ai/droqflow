@@ -4,6 +4,7 @@ from fastapi import APIRouter
 from langflow.api.v1 import (
     api_key_router,
     chat_router,
+    droq_router,
     endpoints_router,
     files_router,
     flows_router,
@@ -34,6 +35,7 @@ router_v2 = APIRouter(
 )
 
 router_v1.include_router(chat_router)
+router_v1.include_router(droq_router)
 router_v1.include_router(endpoints_router)
 router_v1.include_router(validate_router)
 router_v1.include_router(store_router)

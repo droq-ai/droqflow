@@ -275,11 +275,19 @@ class NATSClient:
                 except Exception as e:
                     self.logger.error(f"Error processing message from {subject}: {e}")
             
-            # Subscribe to NATS JetStream
-            if queue_group:
-                subscription = await self.js.pull_subscribe(subject, queue_group)
-            else:
-                subscription = await self.js.subscribe(subject)
+            # Subscribe to NATS JetStream (with fallback to create a workflow stream on NotFound)
+            try:
+                if queue_group:
+                    subscription = await self.js.pull_subscribe(subject, queue_group)
+                else:
+                    subscription = await self.js.subscribe(subject)
+            except Exception as e:
+                # Try to ensure a stream for this exact subject, then retry once
+                await self._ensure_stream_for_subject(subject)
+                if queue_group:
+                    subscription = await self.js.pull_subscribe(subject, queue_group)
+                else:
+                    subscription = await self.js.subscribe(subject)
             
             self.subscriptions[subject] = subscription
             self.logger.info(f"Subscribed to {subject} with encryption: {self.encryption is not None}")
@@ -291,6 +299,25 @@ class NATSClient:
         except Exception as e:
             self.logger.error(f"Failed to subscribe to {subject}: {e}")
             raise
+
+    async def _ensure_stream_for_subject(self, subject: str):
+        """Ensure a JetStream exists for the specific subject (no WORKFLOW_* naming).
+        The stream name is derived from the subject by sanitizing to JS-safe characters.
+        """
+        try:
+            # Derive a deterministic, JS-safe stream name from the subject
+            safe_name = subject.replace('.', '_').replace(':', '_').replace('*', 'STAR').replace('>', 'GT')
+            stream_name = safe_name.upper()
+
+            try:
+                await self.js.stream_info(stream_name)
+                self.logger.info(f"Stream {stream_name} already exists for {subject}")
+            except Exception:
+                cfg = StreamConfig(name=stream_name, subjects=[subject], retention=RetentionPolicy.INTEREST)
+                await self.js.add_stream(cfg)
+                self.logger.info(f"Created stream {stream_name} for subject {subject}")
+        except Exception as e:
+            self.logger.warning(f"Could not ensure stream for subject {subject}: {e}")
     
     async def pull_messages(self, subject: str, batch_size: int = 1, timeout: float = 1.0):
         """Pull messages from NATS JetStream (for pull-based consumers)"""
