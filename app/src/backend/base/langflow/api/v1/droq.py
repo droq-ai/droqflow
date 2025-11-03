@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Annotated, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -36,11 +36,15 @@ for _sdk_path in _sdk_paths:
 from langflow.api.utils import CurrentActiveUser, DbSession
 from langflow.services.database.models.flow.model import Flow, FlowRead
 from langflow.services.database.service import DatabaseService
+from langflow.services.droq.deployment import DeploymentRegistry
 from langflow.services.droq.schema import (
     ConvertRequest,
     ConvertResponse,
     DeployRequest,
     DeployResponse,
+    DeploymentListResponse,
+    DeploymentRegisterRequest,
+    DeploymentUpdateRequest,
     ValidateRequest,
     ValidateResponse,
 )
@@ -57,6 +61,14 @@ def get_droq_service() -> "DroqService":
     from langflow.services.deps import get_service
     
     return get_service(ServiceType.DROQ_SERVICE, DroqServiceFactory())
+
+
+def get_deployment_registry() -> DeploymentRegistry:
+    """Get DeploymentRegistry instance."""
+    from langflow.services.deps import get_db_service
+    
+    database_service = get_db_service()
+    return DeploymentRegistry(database_service)
 
 
 @router.post("/convert", response_model=ConvertResponse)
@@ -467,4 +479,282 @@ async def get_workflow_status_with_logs(
     except Exception as e:
         logger.exception(f"Error getting workflow status with logs: {e}")
         raise HTTPException(status_code=500, detail=f"Error retrieving workflow status: {str(e)}")
+
+
+# Deployment Registry Endpoints
+
+@router.post("/deployments", response_model=Dict[str, Any], status_code=201)
+async def register_deployment(
+    request: DeploymentRegisterRequest,
+    session: DbSession,
+    current_user: CurrentActiveUser,
+    registry: Annotated[DeploymentRegistry, Depends(get_deployment_registry)],
+) -> Dict[str, Any]:
+    """
+    Register a new Droq deployment.
+    
+    Args:
+        request: Deployment registration request
+        session: Database session
+        current_user: Current active user
+        registry: Deployment registry instance
+    
+    Returns:
+        Deployment information
+    """
+    try:
+        from uuid import UUID
+        
+        workflow_id = UUID(request.workflow_id)
+        
+        deployment = await registry.register_deployment(
+            session=session,
+            workflow_id=workflow_id,
+            workflow_name=request.workflow_name,
+            namespace=request.namespace,
+            user_id=current_user.id,
+            metadata=request.metadata,
+        )
+        
+        return {
+            "id": str(deployment.id),
+            "workflow_id": str(deployment.workflow_id),
+            "workflow_name": deployment.workflow_name,
+            "namespace": deployment.namespace,
+            "status": deployment.status.value,
+            "metadata": deployment.deployment_metadata or {},
+            "created_at": deployment.created_at.isoformat(),
+            "updated_at": deployment.updated_at.isoformat(),
+        }
+    
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid workflow_id: {e}")
+    except Exception as e:
+        logger.exception(f"Error registering deployment: {e}")
+        raise HTTPException(status_code=500, detail=f"Deployment registration error: {str(e)}")
+
+
+@router.get("/deployments", response_model=DeploymentListResponse)
+async def list_deployments(
+    session: DbSession,
+    current_user: CurrentActiveUser,
+    status: Optional[str] = Query(None, description="Filter by status"),
+    limit: Optional[int] = Query(None, description="Limit number of results"),
+    registry: Annotated[DeploymentRegistry, Depends(get_deployment_registry)] = None,
+) -> DeploymentListResponse:
+    """
+    List deployments for the current user.
+    
+    Args:
+        session: Database session
+        current_user: Current active user
+        status: Optional status filter
+        limit: Optional limit on results
+        registry: Deployment registry instance
+    
+    Returns:
+        List of deployments
+    """
+    try:
+        from langflow.services.database.models.droq_deployment.model import DeploymentStatusEnum
+        
+        status_enum = None
+        if status:
+            try:
+                status_enum = DeploymentStatusEnum(status.upper())
+            except ValueError:
+                raise HTTPException(status_code=400, detail=f"Invalid status: {status}")
+        
+        if registry is None:
+            registry = get_deployment_registry()
+        
+        deployments = await registry.list_user_deployments(
+            session=session,
+            user_id=current_user.id,
+            status=status_enum,
+            limit=limit,
+        )
+        
+        return DeploymentListResponse(
+            deployments=[
+                {
+                    "id": str(d.id),
+                    "workflow_id": str(d.workflow_id),
+                    "workflow_name": d.workflow_name,
+                    "namespace": d.namespace,
+                    "status": d.status.value,
+                    "metadata": d.deployment_metadata or {},
+                    "created_at": d.created_at.isoformat(),
+                    "updated_at": d.updated_at.isoformat(),
+                }
+                for d in deployments
+            ],
+            total=len(deployments),
+        )
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error listing deployments: {e}")
+        raise HTTPException(status_code=500, detail=f"Error listing deployments: {str(e)}")
+
+
+@router.get("/deployments/{deployment_id}", response_model=Dict[str, Any])
+async def get_deployment(
+    deployment_id: str,
+    session: DbSession,
+    current_user: CurrentActiveUser,
+    registry: Annotated[DeploymentRegistry, Depends(get_deployment_registry)],
+) -> Dict[str, Any]:
+    """
+    Get deployment by ID.
+    
+    Args:
+        deployment_id: Deployment ID
+        session: Database session
+        current_user: Current active user
+        registry: Deployment registry instance
+    
+    Returns:
+        Deployment information
+    """
+    try:
+        from uuid import UUID
+        
+        deployment_uuid = UUID(deployment_id)
+        deployment = await registry.get_deployment(
+            session=session,
+            deployment_id=deployment_uuid,
+            user_id=current_user.id,
+        )
+        
+        if not deployment:
+            raise HTTPException(status_code=404, detail=f"Deployment {deployment_id} not found")
+        
+        return {
+            "id": str(deployment.id),
+            "workflow_id": str(deployment.workflow_id),
+            "workflow_name": deployment.workflow_name,
+            "namespace": deployment.namespace,
+            "status": deployment.status.value,
+            "metadata": deployment.deployment_metadata or {},
+            "created_at": deployment.created_at.isoformat(),
+            "updated_at": deployment.updated_at.isoformat(),
+        }
+    
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid deployment_id: {deployment_id}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error getting deployment: {e}")
+        raise HTTPException(status_code=500, detail=f"Error getting deployment: {str(e)}")
+
+
+@router.patch("/deployments/{deployment_id}", response_model=Dict[str, Any])
+async def update_deployment(
+    deployment_id: str,
+    request: DeploymentUpdateRequest,
+    session: DbSession,
+    current_user: CurrentActiveUser,
+    registry: Annotated[DeploymentRegistry, Depends(get_deployment_registry)],
+) -> Dict[str, Any]:
+    """
+    Update deployment status and metadata.
+    
+    Args:
+        deployment_id: Deployment ID
+        request: Update request
+        session: Database session
+        current_user: Current active user
+        registry: Deployment registry instance
+    
+    Returns:
+        Updated deployment information
+    """
+    try:
+        from uuid import UUID
+        from langflow.services.database.models.droq_deployment.model import DeploymentStatusEnum
+        
+        deployment_uuid = UUID(deployment_id)
+        
+        status_enum = None
+        if request.status:
+            try:
+                status_enum = DeploymentStatusEnum(request.status.upper())
+            except ValueError:
+                raise HTTPException(status_code=400, detail=f"Invalid status: {request.status}")
+        
+        deployment = await registry.update_deployment_status(
+            session=session,
+            deployment_id=deployment_uuid,
+            status=status_enum,
+            metadata=request.deployment_metadata,
+            user_id=current_user.id,
+        )
+        
+        if not deployment:
+            raise HTTPException(status_code=404, detail=f"Deployment {deployment_id} not found")
+        
+        return {
+            "id": str(deployment.id),
+            "workflow_id": str(deployment.workflow_id),
+            "workflow_name": deployment.workflow_name,
+            "namespace": deployment.namespace,
+            "status": deployment.status.value,
+            "metadata": deployment.deployment_metadata or {},
+            "created_at": deployment.created_at.isoformat(),
+            "updated_at": deployment.updated_at.isoformat(),
+        }
+    
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid deployment_id: {deployment_id}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error updating deployment: {e}")
+        raise HTTPException(status_code=500, detail=f"Error updating deployment: {str(e)}")
+
+
+@router.delete("/deployments/{deployment_id}", status_code=200)
+async def delete_deployment(
+    deployment_id: str,
+    session: DbSession,
+    current_user: CurrentActiveUser,
+    registry: Annotated[DeploymentRegistry, Depends(get_deployment_registry)],
+) -> Dict[str, str]:
+    """
+    Delete a deployment.
+    
+    Args:
+        deployment_id: Deployment ID
+        session: Database session
+        current_user: Current active user
+        registry: Deployment registry instance
+    
+    Returns:
+        Success message
+    """
+    try:
+        from uuid import UUID
+        
+        deployment_uuid = UUID(deployment_id)
+        deleted = await registry.delete_deployment(
+            session=session,
+            deployment_id=deployment_uuid,
+            user_id=current_user.id,
+        )
+        
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Deployment {deployment_id} not found")
+        
+        return {"message": f"Deployment {deployment_id} deleted successfully"}
+    
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid deployment_id: {deployment_id}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Error deleting deployment: {e}")
+        raise HTTPException(status_code=500, detail=f"Error deleting deployment: {str(e)}")
 
