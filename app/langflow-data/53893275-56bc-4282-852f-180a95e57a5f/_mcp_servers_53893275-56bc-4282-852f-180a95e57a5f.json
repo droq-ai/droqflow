@@ -1,0 +1,1 @@
+{"mcpServers": {"lf-starter_project": {"command": "uvx", "args": ["mcp-proxy", "http://localhost:7860/api/v1/mcp/project/e4c85b3b-d5d2-46b6-b483-41988e6bf46c/sse"]}}}

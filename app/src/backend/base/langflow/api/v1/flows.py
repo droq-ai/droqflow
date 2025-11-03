@@ -58,6 +58,69 @@ async def _save_flow_to_fs(flow: Flow) -> None:
                 await logger.aexception("Failed to write flow %s to path %s", flow.name, flow.fs_path)
 
 
+async def _auto_convert_workflow(flow: Flow, session: AsyncSession) -> None:
+    """Auto-detect workflow type and convert to Droq YAML on save.
+    
+    Stores workflow_type and droq_yaml in flow.data._droq_metadata.
+    Does not block save if conversion fails.
+    
+    Args:
+        flow: Flow instance to convert
+        session: Database session
+    """
+    if not flow.data:
+        return
+    
+    try:
+        # Get DroqService for conversion
+        from langflow.services.droq.factory import DroqServiceFactory
+        from langflow.services.deps import get_service, get_db_service
+        from langflow.services.schema import ServiceType
+        
+        settings_service = get_settings_service()
+        database_service = get_db_service()
+        
+        # Get or create DroqService
+        droq_service = get_service(ServiceType.DROQ_SERVICE, DroqServiceFactory())
+        if droq_service is None:
+            # Fallback: create service directly if get_service returns None
+            from langflow.services.droq.service import DroqService
+            droq_service = DroqService(settings_service, database_service)
+        
+        # Detect and convert workflow
+        workflow_type, droq_yaml = droq_service.detect_and_convert_workflow(
+            flow_data=flow.data,
+            workflow_name=flow.name,
+            workflow_version="1.0.0",  # Default version
+            environment="local",
+        )
+        
+        # Store metadata in flow.data._droq_metadata
+        if "_droq_metadata" not in flow.data:
+            flow.data["_droq_metadata"] = {}
+        
+        flow.data["_droq_metadata"]["workflow_type"] = workflow_type
+        if droq_yaml:
+            flow.data["_droq_metadata"]["droq_yaml"] = droq_yaml
+        else:
+            # Clear droq_yaml if workflow is langflow-only
+            flow.data["_droq_metadata"].pop("droq_yaml", None)
+        
+        logger.info(
+            f"Auto-converted workflow '{flow.name}' (type: {workflow_type}, "
+            f"yaml_size: {len(droq_yaml) if droq_yaml else 0})"
+        )
+    
+    except Exception as e:
+        # Don't block save if conversion fails - just log the error
+        logger.warning(f"Auto-conversion failed for workflow '{flow.name}': {e}")
+        # Set workflow_type to unknown if conversion fails
+        if "_droq_metadata" not in flow.data:
+            flow.data["_droq_metadata"] = {}
+        flow.data["_droq_metadata"]["workflow_type"] = "unknown"
+        flow.data["_droq_metadata"]["conversion_error"] = str(e)
+
+
 async def _new_flow(
     *,
     session: AsyncSession,
@@ -160,6 +223,15 @@ async def create_flow(
 ):
     try:
         db_flow = await _new_flow(session=session, flow=flow, user_id=current_user.id)
+        await session.commit()
+        await session.refresh(db_flow)
+
+        # Auto-detect and convert workflow type if data exists
+        await _auto_convert_workflow(db_flow, session)
+        
+        # Mark flow as modified if data changed
+        if db_flow.data:
+            session.add(db_flow)  # Ensure SQLModel tracks the change
         await session.commit()
         await session.refresh(db_flow)
 
@@ -360,6 +432,15 @@ async def update_flow(
         session.add(db_flow)
         await session.commit()
         await session.refresh(db_flow)
+
+        # Auto-detect and convert workflow type if data was updated
+        if "data" in update_data:
+            await _auto_convert_workflow(db_flow, session)
+            # Mark flow as modified if data changed
+            if db_flow.data:
+                session.add(db_flow)  # Ensure SQLModel tracks the change
+            await session.commit()
+            await session.refresh(db_flow)
 
         await _save_flow_to_fs(db_flow)
 

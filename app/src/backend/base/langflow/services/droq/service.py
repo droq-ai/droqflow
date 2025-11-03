@@ -16,6 +16,8 @@ from lfx.log.logger import logger
 
 from langflow.services.base import Service
 from langflow.services.droq.converter import LangflowToDroqConverter
+from langflow.services.droq.detection import detect_workflow_type
+from langflow.services.droq.registry import DroqComponentRegistry
 from langflow.services.droq.schema import (
     ConvertRequest,
     ConvertResponse,
@@ -50,6 +52,12 @@ class DroqService(Service):
         """
         self.settings_service = settings_service
         self.database_service = database_service
+        
+        # Initialize registry with settings service - it will load component cache from Langflow
+        self.registry = DroqComponentRegistry(
+            component_cache=None,  # Will load from Langflow's cache
+            settings_service=settings_service
+        )
         logger.info("DroqService initialized")
     
     def convert_workflow(
@@ -301,4 +309,59 @@ class DroqService(Service):
                 artifact_path="",
                 yaml_path="",
             )
+    
+    def detect_and_convert_workflow(
+        self,
+        flow_data: Dict[str, Any],
+        workflow_name: Optional[str] = None,
+        workflow_version: str = "1.0.0",
+        environment: str = "local",
+    ) -> tuple[str, Optional[str]]:
+        """
+        Detect workflow type and convert to Droq YAML if needed.
+        
+        Args:
+            flow_data: Langflow workflow JSON structure
+            workflow_name: Optional workflow name (extracted from flow_data if not provided)
+            workflow_version: Workflow version
+            environment: Environment name
+        
+        Returns:
+            Tuple of (workflow_type, yaml_content):
+            - workflow_type: "langflow", "droq", or "hybrid"
+            - yaml_content: Droq YAML string if workflow contains Droq components, None otherwise
+        """
+        try:
+            # Detect workflow type
+            workflow_type = detect_workflow_type(flow_data, self.registry)
+            
+            # Only convert if workflow contains Droq components
+            if workflow_type == "langflow":
+                return "langflow", None
+            
+            # Extract workflow name if not provided
+            if not workflow_name:
+                workflow_name = flow_data.get("name", "unnamed_workflow")
+            
+            # Convert to Droq YAML
+            converter = LangflowToDroqConverter(
+                workflow_name=workflow_name,
+                workflow_version=workflow_version,
+                environment=environment,
+                description=flow_data.get("description", f"Droq workflow: {workflow_name}"),
+            )
+            
+            yaml_content = converter.convert(flow_data)
+            
+            logger.info(
+                f"Detected workflow type: {workflow_type}, "
+                f"converted to Droq YAML ({len(yaml_content)} bytes)"
+            )
+            
+            return workflow_type, yaml_content
+        
+        except Exception as e:
+            logger.exception(f"Error in detect_and_convert_workflow: {e}")
+            # On error, default to langflow type with no conversion
+            return "langflow", None
 

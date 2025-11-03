@@ -48,8 +48,8 @@ export function convertDroqToLangflowAPI(workflow: DroqWorkflow, existingTypes?:
         }
       }
       
-      // Create minimal Droq component
-      const minimalComponent = {
+      // Create minimal Droq component with metadata (same way Langflow components store metadata)
+      const minimalComponent: any = {
         ...existingComponent,
         name: componentName,
         display_name: componentName,
@@ -64,6 +64,15 @@ export function convertDroqToLangflowAPI(workflow: DroqWorkflow, existingTypes?:
         beta: nodeType === 'merge' || nodeType === 'split' ? true : false,
         legacy: false,
         documentation: getDocumentationForDroqType(nodeType),
+        // Add Droq metadata at component level (Langflow pattern)
+        metadata: {
+          droq_enabled: true,
+          droq_type: nodeType,
+          category: 'droq',
+          ...(nodeType === 'condition' || nodeType === 'split' || nodeType === 'merge' 
+            ? { operator: true } 
+            : {}),
+        },
       };
       
       // Initialize the category with existing components if not already done
@@ -131,6 +140,47 @@ function createMinimalTemplate(nodeType: DroqNodeType): APITemplateType {
       list: false,
       show: true,
       readonly: false,
+    },
+    // Droq metadata - same way Langflow components store metadata
+    _droq_type: {
+      display_name: 'Droq Type',
+      name: '_droq_type',
+      type: 'str',
+      value: nodeType,
+      required: false,
+      list: false,
+      show: false, // Hidden field, used for metadata
+      readonly: true,
+      advanced: true,
+    },
+    _droq_enabled: {
+      display_name: 'Droq Enabled',
+      name: '_droq_enabled',
+      type: 'bool',
+      value: true,
+      required: false,
+      list: false,
+      show: false, // Hidden field, used for metadata
+      readonly: true,
+      advanced: true,
+    },
+    metadata: {
+      display_name: 'Metadata',
+      name: 'metadata',
+      type: 'dict',
+      value: {
+        droq_enabled: true,
+        droq_type: nodeType,
+        category: 'droq',
+        ...(nodeType === 'condition' || nodeType === 'split' || nodeType === 'merge' 
+          ? { operator: true } 
+          : {}),
+      },
+      required: false,
+      list: false,
+      show: false, // Hidden field, used for metadata
+      readonly: true,
+      advanced: true,
     },
   };
 
@@ -1871,39 +1921,48 @@ export function convertDroqNodesToLangflowNodes(workflow: DroqWorkflow): any[] {
       x: 100 + (index % 3) * 300, 
       y: 100 + Math.floor(index / 3) * 200 
     },
-    data: {
-      id: node.name,
-      type: getComponentNameForDroqType(node.type),
-      node: {
-        base_classes: ['Data'], // Use exact same base_classes as Langflow components
-        description: node.config.description || `Droq ${node.type} node`,
-        display_name: node.name,
-        documentation: '',
-        error: undefined,
-        icon: getIconForDroqType(node.type),
-        input_types: getInputTypesForDroqType(node.type),
-        output_types: getOutputTypesForDroqType(node.type),
-        template: createSimpleTemplate(node),
-        beta: false,
-        frozen: false,
-        official: true,
-        type: getComponentNameForDroqType(node.type),
-        category: getCategoryForDroqType(node.type),
-        name: node.name,
+      data: {
         id: node.name,
-        did: node.did,
-        // Add Droq-specific data
-        droqData: {
-          originalType: node.type,
+        type: getComponentNameForDroqType(node.type),
+        node: {
+          base_classes: ['Data'], // Use exact same base_classes as Langflow components
+          description: node.config.description || `Droq ${node.type} node`,
+          display_name: node.name,
+          documentation: '',
+          error: undefined,
+          icon: getIconForDroqType(node.type),
+          input_types: getInputTypesForDroqType(node.type),
+          output_types: getOutputTypesForDroqType(node.type),
+          template: createSimpleTemplate(node),
+          beta: false,
+          frozen: false,
+          official: true,
+          type: getComponentNameForDroqType(node.type),
+          category: getCategoryForDroqType(node.type),
+          name: node.name,
+          id: node.name,
           did: node.did,
-          inputs: node.inputs,
-          outputs: node.outputs,
-          output: node.output,
-          input: node.input,
-          config: node.config,
+          // Add Droq metadata at component level (Langflow pattern)
+          metadata: {
+            droq_enabled: true,
+            droq_type: node.type,
+            category: 'droq',
+            ...(node.type === 'condition' || node.type === 'split' || node.type === 'merge' 
+              ? { operator: true } 
+              : {}),
+          },
+          // Add Droq-specific data
+          droqData: {
+            originalType: node.type,
+            did: node.did,
+            inputs: node.inputs,
+            outputs: node.outputs,
+            output: node.output,
+            input: node.input,
+            config: node.config,
+          },
         },
       },
-    },
   }));
 }
 
@@ -1975,7 +2034,18 @@ function findSimilarComponent(node: DroqNode, existingCategory?: Record<string, 
  */
 function enhanceExistingComponent(existing: APIClassType, node: DroqNode): APIClassType {
   // Create a copy of the existing component
-  const enhanced = { ...existing };
+  const enhanced = { ...existing } as any; // Use 'any' for metadata flexibility
+  
+  // Add Droq metadata at component level (Langflow pattern)
+  if (!enhanced.metadata) {
+    enhanced.metadata = {};
+  }
+  enhanced.metadata.droq_enabled = true;
+  enhanced.metadata.droq_type = node.type;
+  enhanced.metadata.category = 'droq';
+  if (node.type === 'condition' || node.type === 'split' || node.type === 'merge') {
+    enhanced.metadata.operator = true;
+  }
   
   // Add Droq-specific information to the template
   const droqTemplate = createSimpleTemplate(node);

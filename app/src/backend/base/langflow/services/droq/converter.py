@@ -13,7 +13,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import yaml
 
 from langflow.utils.droq.generators.did import DIDGenerator
-from langflow.utils.droq.generators.stream import StreamTopicGenerator, StreamVisibility
+from langflow.utils.droq.generators.stream import StreamTopicGenerator
+from langflow.services.droq.registry import DroqComponentRegistry
 
 
 class LangflowToDroqConverter:
@@ -49,15 +50,13 @@ class LangflowToDroqConverter:
         self.did_generator = DIDGenerator(workflow_name, workflow_version)
         self.stream_generator = StreamTopicGenerator(workflow_name, environment)
         
-        # Node type mapping
-        self.node_type_map = {
-            "Stream Source": "stream-source",
-            "Compute": "compute",
-            "Condition": "condition",
-            "Split Stream": "split",
-            "Merge Stream": "merge",
-            "Stream Sink": "stream-sink",
-        }
+        # Initialize component registry for dynamic mapping
+        # Registry now uses Langflow's component metadata system (no YAML mappings)
+        self.registry = DroqComponentRegistry()
+        
+        # Build node type mapping from registry for backward compatibility
+        # This will be populated dynamically from component metadata
+        self.node_type_map = {}
     
     def convert(self, langflow_json: Dict[str, Any]) -> str:
         """
@@ -359,11 +358,18 @@ class LangflowToDroqConverter:
             canonical_type = node_data.get("type", "")
             display_name = node_data.get("display_name", "")
             
-            # Only convert Droq component types
-            if canonical_type not in self.node_type_map:
+            # Use registry to check if this is a Droq component
+            node_for_check = {"data": {"node": node_data}}
+            if not self.registry.is_droq_component(node_for_check):
                 continue
             
-            droq_type = self.node_type_map[canonical_type]
+            # Get Droq type from registry (supports patterns and overrides)
+            droq_type = self.registry.get_droq_type(canonical_type)
+            if not droq_type:
+                # Fallback to node_type_map for backward compatibility
+                droq_type = self.node_type_map.get(canonical_type)
+                if not droq_type:
+                    continue
             node_name = self._sanitize_node_name(display_name or node_id)
             template = node_data.get("template", {})
             

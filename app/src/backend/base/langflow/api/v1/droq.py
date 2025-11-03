@@ -11,10 +11,27 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from lfx.log import logger
 
 # Add SDK to path for imports
-# SDK is at /app/sdk in the container
-_sdk_path = "/app/sdk"
-if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
-    sys.path.insert(0, _sdk_path)
+# Container: SDK is at /app/sdk, backend is at /app/src/backend/base/langflow/api/v1/droq.py
+# Local dev: SDK is at project_root/sdk, backend is at app/src/backend/base/langflow/api/v1/droq.py
+# We need to add the parent directory containing 'sdk' to sys.path so 'import sdk' works
+_sdk_paths = []
+
+# Container path: /app contains /app/sdk
+if os.path.exists("/app/sdk"):
+    _sdk_paths.append("/app")  # Add /app so we can import sdk
+
+# Local dev: Calculate project root (go up 7 levels from api/v1)
+_file_dir = os.path.dirname(os.path.abspath(__file__))
+_project_root = os.path.abspath(os.path.join(_file_dir, "../../../../../../../"))
+if os.path.exists(os.path.join(_project_root, "sdk")):
+    _sdk_paths.append(_project_root)  # Add project root so we can import sdk
+
+# Try each path
+for _sdk_path in _sdk_paths:
+    _sdk_path = os.path.abspath(_sdk_path)
+    if _sdk_path not in sys.path:
+        sys.path.insert(0, _sdk_path)
+        break
 
 from langflow.api.utils import CurrentActiveUser, DbSession
 from langflow.services.database.models.flow.model import Flow, FlowRead
@@ -270,9 +287,22 @@ def _get_logs_client(namespace: str):
         namespace: Kubernetes namespace for the workflow
     """
     # Ensure SDK path is in sys.path (defensive check)
-    _sdk_path = "/app/sdk"
-    if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
-        sys.path.insert(0, _sdk_path)
+    _sdk_paths = [
+        "/app/sdk",  # Container path
+    ]
+    # Same logic as top-level: add parent directory containing sdk
+    _sdk_paths_local = []
+    if os.path.exists("/app/sdk"):
+        _sdk_paths_local.append("/app")
+    _file_dir = os.path.dirname(os.path.abspath(__file__))
+    _project_root = os.path.abspath(os.path.join(_file_dir, "../../../../../../../"))
+    if os.path.exists(os.path.join(_project_root, "sdk")):
+        _sdk_paths_local.append(_project_root)
+    for _sdk_path in _sdk_paths_local:
+        _sdk_path = os.path.abspath(_sdk_path)
+        if _sdk_path not in sys.path:
+            sys.path.insert(0, _sdk_path)
+            break
     
     from sdk.api.loki import LokiLogsClient
     
@@ -287,9 +317,22 @@ def _get_health_client(namespace: str):
         namespace: Kubernetes namespace for the workflow
     """
     # Ensure SDK path is in sys.path (defensive check)
-    _sdk_path = "/app/sdk"
-    if os.path.exists(_sdk_path) and _sdk_path not in sys.path:
-        sys.path.insert(0, _sdk_path)
+    _sdk_paths = [
+        "/app/sdk",  # Container path
+    ]
+    # Same logic as top-level: add parent directory containing sdk
+    _sdk_paths_local = []
+    if os.path.exists("/app/sdk"):
+        _sdk_paths_local.append("/app")
+    _file_dir = os.path.dirname(os.path.abspath(__file__))
+    _project_root = os.path.abspath(os.path.join(_file_dir, "../../../../../../../"))
+    if os.path.exists(os.path.join(_project_root, "sdk")):
+        _sdk_paths_local.append(_project_root)
+    for _sdk_path in _sdk_paths_local:
+        _sdk_path = os.path.abspath(_sdk_path)
+        if _sdk_path not in sys.path:
+            sys.path.insert(0, _sdk_path)
+            break
     
     from sdk.api.k8s import K8sHealthClient
     return K8sHealthClient(namespace=namespace)
