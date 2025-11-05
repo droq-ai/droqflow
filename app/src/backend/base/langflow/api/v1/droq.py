@@ -2776,10 +2776,14 @@ async def clean_workflow(
             cleanup_result["cleanup"]["namespace"] = clean_result
             if clean_result.get("status") == "deleted":
                 logger.info(f"[Clean] ✅ Namespace fully deleted")
-            elif clean_result.get("timeout"):
-                logger.warning(f"[Clean] ⚠️ Namespace deletion timed out (still in progress)")
+            elif clean_result.get("status") == "deleting" and clean_result.get("timeout"):
+                logger.warning(f"[Clean] ⚠️ Namespace deletion timed out, but pods were force-deleted. Continuing with database cleanup...")
+                # Continue with database cleanup even if namespace deletion timed out
+                # The SDK has already force-deleted all pods, so the namespace should finish deleting eventually
+            elif clean_result.get("status") == "not_found":
+                logger.info(f"[Clean] ✅ Namespace already deleted (not found)")
             else:
-                logger.warning(f"[Clean] ⚠️ Namespace status: {clean_result.get('status')}")
+                logger.warning(f"[Clean] ⚠️ Namespace status: {clean_result.get('status')}, continuing with database cleanup...")
             
             logger.info(f"[Clean] ========== STEP 1 COMPLETE ==========")
         except Exception as e:
@@ -2824,7 +2828,7 @@ async def clean_workflow(
                             DroqDeploymentLog.deployment_id == deployment_id
                         )
                         result = await session.exec(delete_logs_stmt)
-                        deleted_count = result.rowcount if hasattr(result, 'rowcount') else 0
+                        deleted_count = getattr(result, 'rowcount', 0) if result else 0
                         
                         cleanup_result["cleanup"]["logs"] = {"status": "deleted", "count": deleted_count}
                         logger.info(f"[Clean] ✅ Deleted {deleted_count} deployment logs")
@@ -2872,7 +2876,7 @@ async def clean_workflow(
                                 DroqDeployment.user_id == current_user.id,
                             )
                             delete_result = await session.exec(delete_stmt)
-                            deleted_rows = delete_result.rowcount if hasattr(delete_result, 'rowcount') else 0
+                            deleted_rows = getattr(delete_result, 'rowcount', 1) if delete_result is not None else 0
                             
                             logger.info(f"[Clean] SQL delete executed, affected rows: {deleted_rows}")
                             

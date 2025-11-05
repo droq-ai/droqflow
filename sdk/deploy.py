@@ -6,6 +6,7 @@ Provides service-friendly methods that return structured data instead of shell o
 
 from __future__ import annotations
 
+import logging
 import yaml
 from pathlib import Path
 from typing import Dict, List, Optional, Any
@@ -24,6 +25,8 @@ except ImportError:
 from .exceptions import DeploymentError, DroqWorkflowError
 from .api.k8s import _load_kube_config
 from .models import DeploymentResult, DeploymentStatus, ProgressCallback
+
+logger = logging.getLogger(__name__)
 
 
 class DroqWorkflowDeployer:
@@ -560,17 +563,400 @@ class DroqWorkflowDeployer:
         namespace = self._get_namespace(namespace)
         
         try:
-            # Delete the namespace
-            self.core_v1.delete_namespace(namespace)
+            import time
+            
+            # First, check if namespace exists and its status
+            try:
+                ns = self.core_v1.read_namespace(namespace)
+                ns_phase = ns.status.phase if ns.status else None
+                logger.info(f"[Clean] Namespace {namespace} status: {ns_phase}")
+                
+                # If namespace is already Terminating, we need to force delete remaining resources
+                if ns_phase == "Terminating":
+                    logger.warning(f"[Clean] Namespace {namespace} is already Terminating, forcing cleanup...")
+                    # Delete all Deployments first (this will cascade delete pods)
+                    try:
+                        deployments = self.apps_v1.list_namespaced_deployment(namespace)
+                        for deployment in deployments.items:
+                            try:
+                                logger.info(f"[Clean] Force deleting deployment: {deployment.metadata.name}")
+                                self.apps_v1.delete_namespaced_deployment(
+                                    name=deployment.metadata.name,
+                                    namespace=namespace,
+                                    grace_period_seconds=0,
+                                    propagation_policy="Background"
+                                )
+                            except ApiException as dep_e:
+                                if dep_e.status != 404:
+                                    logger.warning(f"[Clean] Failed to delete deployment {deployment.metadata.name}: {dep_e.reason}")
+                    except ApiException as list_e:
+                        if list_e.status != 404:
+                            logger.warning(f"[Clean] Failed to list deployments: {list_e.reason}")
+                    
+                    # Delete all StatefulSets
+                    try:
+                        statefulsets = self.apps_v1.list_namespaced_stateful_set(namespace)
+                        for statefulset in statefulsets.items:
+                            try:
+                                logger.info(f"[Clean] Force deleting statefulset: {statefulset.metadata.name}")
+                                self.apps_v1.delete_namespaced_stateful_set(
+                                    name=statefulset.metadata.name,
+                                    namespace=namespace,
+                                    grace_period_seconds=0,
+                                    propagation_policy="Background"
+                                )
+                            except ApiException as sts_e:
+                                if sts_e.status != 404:
+                                    logger.warning(f"[Clean] Failed to delete statefulset {statefulset.metadata.name}: {sts_e.reason}")
+                    except ApiException:
+                        pass  # Ignore if can't list
+                    
+                    # Delete all DaemonSets
+                    try:
+                        daemonsets = self.apps_v1.list_namespaced_daemon_set(namespace)
+                        for daemonset in daemonsets.items:
+                            try:
+                                logger.info(f"[Clean] Force deleting daemonset: {daemonset.metadata.name}")
+                                self.apps_v1.delete_namespaced_daemon_set(
+                                    name=daemonset.metadata.name,
+                                    namespace=namespace,
+                                    grace_period_seconds=0,
+                                    propagation_policy="Background"
+                                )
+                            except ApiException as ds_e:
+                                if ds_e.status != 404:
+                                    logger.warning(f"[Clean] Failed to delete daemonset {daemonset.metadata.name}: {ds_e.reason}")
+                    except ApiException:
+                        pass  # Ignore if can't list
+                    
+                    # Force delete any remaining pods directly
+                    try:
+                        pods = self.core_v1.list_namespaced_pod(namespace)
+                        for pod in pods.items:
+                            try:
+                                logger.info(f"[Clean] Force deleting pod: {pod.metadata.name}")
+                                self.core_v1.delete_namespaced_pod(
+                                    name=pod.metadata.name,
+                                    namespace=namespace,
+                                    grace_period_seconds=0,  # Force immediate deletion
+                                    propagation_policy="Background"
+                                )
+                            except ApiException as pod_e:
+                                if pod_e.status != 404:  # Ignore already deleted
+                                    logger.warning(f"[Clean] Failed to delete pod {pod.metadata.name}: {pod_e.reason}")
+                    except ApiException as list_e:
+                        if list_e.status != 404:
+                            logger.warning(f"[Clean] Failed to list pods: {list_e.reason}")
+                    
+                    # Remove finalizers from namespace to force deletion
+                    try:
+                        ns.metadata.finalizers = []
+                        self.core_v1.patch_namespace(
+                            name=namespace,
+                            body=ns
+                        )
+                        logger.info(f"[Clean] Removed finalizers from namespace {namespace}")
+                    except Exception as finalizer_e:
+                        logger.warning(f"[Clean] Failed to remove finalizers: {finalizer_e}")
+            except ApiException as e:
+                if e.status == 404:
+                    # Namespace doesn't exist, we're done
+                    return {
+                        "namespace": namespace,
+                        "status": "not_found"
+                    }
+                # Other error reading namespace
+                logger.warning(f"[Clean] Could not read namespace status: {e.reason}")
+            
+            # Before deleting namespace, delete all Deployments, StatefulSets, and DaemonSets
+            # This ensures controllers are removed first, which will cascade delete pods
+            logger.info(f"[Clean] Deleting all Deployments, StatefulSets, and DaemonSets in namespace {namespace}...")
+            
+            deleted_controllers = []
+            
+            # Delete all Deployments
+            try:
+                deployments = self.apps_v1.list_namespaced_deployment(namespace)
+                for deployment in deployments.items:
+                    try:
+                        logger.info(f"[Clean] Deleting deployment: {deployment.metadata.name}")
+                        # Remove finalizers first to ensure deletion
+                        if deployment.metadata.finalizers:
+                            deployment.metadata.finalizers = []
+                            try:
+                                self.apps_v1.patch_namespaced_deployment(
+                                    name=deployment.metadata.name,
+                                    namespace=namespace,
+                                    body=deployment
+                                )
+                                logger.info(f"[Clean] Removed finalizers from deployment {deployment.metadata.name}")
+                            except ApiException:
+                                pass  # Continue with deletion even if patch fails
+                        
+                        self.apps_v1.delete_namespaced_deployment(
+                            name=deployment.metadata.name,
+                            namespace=namespace,
+                            grace_period_seconds=0,
+                            propagation_policy="Background"
+                        )
+                        deleted_controllers.append(f"deployment/{deployment.metadata.name}")
+                    except ApiException as dep_e:
+                        if dep_e.status != 404:
+                            logger.warning(f"[Clean] Failed to delete deployment {deployment.metadata.name}: {dep_e.reason}")
+            except ApiException as list_e:
+                if list_e.status != 404:
+                    logger.warning(f"[Clean] Failed to list deployments: {list_e.reason}")
+            
+            # Delete all StatefulSets
+            try:
+                statefulsets = self.apps_v1.list_namespaced_stateful_set(namespace)
+                for statefulset in statefulsets.items:
+                    try:
+                        logger.info(f"[Clean] Deleting statefulset: {statefulset.metadata.name}")
+                        self.apps_v1.delete_namespaced_stateful_set(
+                            name=statefulset.metadata.name,
+                            namespace=namespace,
+                            grace_period_seconds=0,
+                            propagation_policy="Background"
+                        )
+                        deleted_controllers.append(f"statefulset/{statefulset.metadata.name}")
+                    except ApiException as sts_e:
+                        if sts_e.status != 404:
+                            logger.warning(f"[Clean] Failed to delete statefulset {statefulset.metadata.name}: {sts_e.reason}")
+            except ApiException:
+                pass  # Ignore if can't list
+            
+            # Delete all DaemonSets
+            try:
+                daemonsets = self.apps_v1.list_namespaced_daemon_set(namespace)
+                for daemonset in daemonsets.items:
+                    try:
+                        logger.info(f"[Clean] Deleting daemonset: {daemonset.metadata.name}")
+                        # Remove finalizers first to ensure deletion
+                        if daemonset.metadata.finalizers:
+                            daemonset.metadata.finalizers = []
+                            try:
+                                self.apps_v1.patch_namespaced_daemon_set(
+                                    name=daemonset.metadata.name,
+                                    namespace=namespace,
+                                    body=daemonset
+                                )
+                                logger.info(f"[Clean] Removed finalizers from daemonset {daemonset.metadata.name}")
+                            except ApiException:
+                                pass  # Continue with deletion even if patch fails
+                        
+                        self.apps_v1.delete_namespaced_daemon_set(
+                            name=daemonset.metadata.name,
+                            namespace=namespace,
+                            grace_period_seconds=0,
+                            propagation_policy="Background"
+                        )
+                        deleted_controllers.append(f"daemonset/{daemonset.metadata.name}")
+                    except ApiException as ds_e:
+                        if ds_e.status != 404:
+                            logger.warning(f"[Clean] Failed to delete daemonset {daemonset.metadata.name}: {ds_e.reason}")
+            except ApiException:
+                pass  # Ignore if can't list
+            
+            # Wait a bit for controllers to start deleting (give Kubernetes time to process)
+            if deleted_controllers:
+                logger.info(f"[Clean] Deleted {len(deleted_controllers)} controllers, waiting 10 seconds for deletion to propagate...")
+                time.sleep(10)
+                
+                # Force delete any remaining pods that weren't cleaned up by controllers
+                try:
+                    pods = self.core_v1.list_namespaced_pod(namespace)
+                    remaining_pods = [pod for pod in pods.items if pod.metadata.deletion_timestamp is None]
+                    if remaining_pods:
+                        logger.info(f"[Clean] Force deleting {len(remaining_pods)} remaining pods (including infrastructure pods)...")
+                        for pod in remaining_pods:
+                            try:
+                                logger.info(f"[Clean] Force deleting pod: {pod.metadata.name}")
+                                self.core_v1.delete_namespaced_pod(
+                                    name=pod.metadata.name,
+                                    namespace=namespace,
+                                    grace_period_seconds=0,
+                                    propagation_policy="Background"
+                                )
+                            except ApiException as pod_err:
+                                if pod_err.status != 404:
+                                    logger.warning(f"[Clean] Failed to delete pod {pod.metadata.name}: {pod_err.reason}")
+                except ApiException as list_err:
+                    if list_err.status != 404:
+                        logger.warning(f"[Clean] Failed to list pods: {list_err.reason}")
+                
+                # Double-check that all deployments and daemonsets are gone, force delete if still present
+                logger.info(f"[Clean] Verifying all controllers are deleted...")
+                try:
+                    remaining_deployments = self.apps_v1.list_namespaced_deployment(namespace)
+                    if remaining_deployments.items:
+                        logger.warning(f"[Clean] Found {len(remaining_deployments.items)} remaining deployments, force deleting...")
+                        for deployment in remaining_deployments.items:
+                            try:
+                                logger.info(f"[Clean] Force deleting remaining deployment: {deployment.metadata.name}")
+                                # Remove finalizers and delete
+                                if deployment.metadata.finalizers:
+                                    deployment.metadata.finalizers = []
+                                    try:
+                                        self.apps_v1.patch_namespaced_deployment(
+                                            name=deployment.metadata.name,
+                                            namespace=namespace,
+                                            body=deployment
+                                        )
+                                    except ApiException:
+                                        pass
+                                self.apps_v1.delete_namespaced_deployment(
+                                    name=deployment.metadata.name,
+                                    namespace=namespace,
+                                    grace_period_seconds=0,
+                                    propagation_policy="Background"
+                                )
+                            except ApiException:
+                                pass
+                except ApiException:
+                    pass  # Namespace might be deleted already
+                
+                try:
+                    remaining_daemonsets = self.apps_v1.list_namespaced_daemon_set(namespace)
+                    if remaining_daemonsets.items:
+                        logger.warning(f"[Clean] Found {len(remaining_daemonsets.items)} remaining daemonsets, force deleting...")
+                        for daemonset in remaining_daemonsets.items:
+                            try:
+                                logger.info(f"[Clean] Force deleting remaining daemonset: {daemonset.metadata.name}")
+                                # Remove finalizers and delete
+                                if daemonset.metadata.finalizers:
+                                    daemonset.metadata.finalizers = []
+                                    try:
+                                        self.apps_v1.patch_namespaced_daemon_set(
+                                            name=daemonset.metadata.name,
+                                            namespace=namespace,
+                                            body=daemonset
+                                        )
+                                    except ApiException:
+                                        pass
+                                self.apps_v1.delete_namespaced_daemon_set(
+                                    name=daemonset.metadata.name,
+                                    namespace=namespace,
+                                    grace_period_seconds=0,
+                                    propagation_policy="Background"
+                                )
+                            except ApiException:
+                                pass
+                except ApiException:
+                    pass  # Namespace might be deleted already
+            
+            # Delete the namespace (if not already deleting)
+            try:
+                self.core_v1.delete_namespace(namespace)
+                logger.info(f"[Clean] Initiated namespace deletion for {namespace}")
+            except ApiException as e:
+                if e.status == 404:
+                    # Already deleted
+                    return {
+                        "namespace": namespace,
+                        "status": "not_found"
+                    }
+                # If already Terminating, that's OK
+                if "Terminating" in str(e.body) or e.status == 409:
+                    logger.info(f"[Clean] Namespace {namespace} is already being deleted")
+                else:
+                    raise DeploymentError(
+                        f"Failed to delete namespace: {e.reason}",
+                        context={"namespace": namespace},
+                        details=e.body
+                    ) from e
             
             # Wait for namespace deletion to complete if requested
             if wait_for_deletion:
-                import time
                 start_time = time.time()
                 while time.time() - start_time < timeout:
                     try:
                         # Try to get the namespace - if it doesn't exist, deletion is complete
-                        self.core_v1.read_namespace(namespace)
+                        ns = self.core_v1.read_namespace(namespace)
+                        ns_phase = ns.status.phase if ns.status else None
+                        
+                        # If namespace is Terminating and we've waited a while, try to force delete remaining resources
+                        if ns_phase == "Terminating" and (time.time() - start_time) > 30:
+                            # Delete all Deployments first (this will cascade delete pods)
+                            try:
+                                deployments = self.apps_v1.list_namespaced_deployment(namespace)
+                                for deployment in deployments.items:
+                                    try:
+                                        logger.info(f"[Clean] Force deleting stuck deployment: {deployment.metadata.name}")
+                                        self.apps_v1.delete_namespaced_deployment(
+                                            name=deployment.metadata.name,
+                                            namespace=namespace,
+                                            grace_period_seconds=0,
+                                            propagation_policy="Background"
+                                        )
+                                    except ApiException:
+                                        pass  # Already deleted or error, continue
+                            except ApiException:
+                                pass  # Can't list deployments, continue waiting
+                            
+                            # Delete all StatefulSets
+                            try:
+                                statefulsets = self.apps_v1.list_namespaced_stateful_set(namespace)
+                                for statefulset in statefulsets.items:
+                                    try:
+                                        logger.info(f"[Clean] Force deleting stuck statefulset: {statefulset.metadata.name}")
+                                        self.apps_v1.delete_namespaced_stateful_set(
+                                            name=statefulset.metadata.name,
+                                            namespace=namespace,
+                                            grace_period_seconds=0,
+                                            propagation_policy="Background"
+                                        )
+                                    except ApiException:
+                                        pass
+                            except ApiException:
+                                pass
+                            
+                            # Delete all DaemonSets
+                            try:
+                                daemonsets = self.apps_v1.list_namespaced_daemon_set(namespace)
+                                for daemonset in daemonsets.items:
+                                    try:
+                                        logger.info(f"[Clean] Force deleting stuck daemonset: {daemonset.metadata.name}")
+                                        self.apps_v1.delete_namespaced_daemon_set(
+                                            name=daemonset.metadata.name,
+                                            namespace=namespace,
+                                            grace_period_seconds=0,
+                                            propagation_policy="Background"
+                                        )
+                                    except ApiException:
+                                        pass
+                            except ApiException:
+                                pass
+                            
+                            # Force delete any remaining pods directly
+                            try:
+                                pods = self.core_v1.list_namespaced_pod(namespace)
+                                for pod in pods.items:
+                                    try:
+                                        logger.info(f"[Clean] Force deleting stuck pod: {pod.metadata.name}")
+                                        self.core_v1.delete_namespaced_pod(
+                                            name=pod.metadata.name,
+                                            namespace=namespace,
+                                            grace_period_seconds=0,
+                                            propagation_policy="Background"
+                                        )
+                                    except ApiException:
+                                        pass  # Already deleted or error, continue
+                            except ApiException:
+                                pass  # Can't list pods, continue waiting
+                            
+                            # Try to remove finalizers if still stuck after 60 seconds
+                            if (time.time() - start_time) > 60:
+                                try:
+                                    ns.metadata.finalizers = []
+                                    self.core_v1.patch_namespace(
+                                        name=namespace,
+                                        body=ns
+                                    )
+                                    logger.info(f"[Clean] Removed finalizers to force namespace deletion")
+                                except Exception:
+                                    pass  # Can't patch, continue waiting
+                        
                         # Namespace still exists, wait a bit
                         time.sleep(2)
                     except ApiException as e:
@@ -585,6 +971,27 @@ class DroqWorkflowDeployer:
                         raise
                 
                 # Timeout - namespace might still be deleting
+                # Check final status
+                try:
+                    ns = self.core_v1.read_namespace(namespace)
+                    if ns.status and ns.status.phase == "Terminating":
+                        return {
+                            "namespace": namespace,
+                            "status": "deleting",  # Still in progress
+                            "waited_for_deletion": True,
+                            "timeout": True,
+                            "message": "Namespace is still terminating, resources may be stuck"
+                        }
+                except ApiException as check_e:
+                    if check_e.status == 404:
+                        # Actually deleted, just took longer
+                        return {
+                            "namespace": namespace,
+                            "status": "deleted",
+                            "waited_for_deletion": True,
+                            "timeout": False
+                        }
+                
                 return {
                     "namespace": namespace,
                     "status": "deleting",  # Still in progress
