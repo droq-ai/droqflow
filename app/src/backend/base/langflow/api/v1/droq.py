@@ -2764,15 +2764,15 @@ async def clean_workflow(
             logger.info(f"[Clean] Creating deployer with namespace: {namespace}")
             deployer = DroqWorkflowDeployer(namespace=namespace)
             
-            # Stop workflow (scale down) - wait for pods to terminate
-            logger.info(f"[Clean] Stopping workflow (scaling down pods and waiting for termination)...")
-            stop_result = deployer.stop(namespace=namespace, wait_for_termination=True, timeout=300)
+            # Stop workflow (scale down) - NON-BLOCKING to prevent blocking other requests
+            logger.info(f"[Clean] Stopping workflow (scaling down pods - non-blocking)...")
+            stop_result = deployer.stop(namespace=namespace, wait_for_termination=False, timeout=60)
             cleanup_result["cleanup"]["stop"] = stop_result
-            logger.info(f"[Clean] ✅ Pods stopped: {stop_result.get('pods_terminated', False)}")
+            logger.info(f"[Clean] ✅ Pods scaling down (initiated, will complete in background): {stop_result.get('scaled_deployments', [])}")
             
-            # Clean namespace - wait for deletion to complete
-            logger.info(f"[Clean] Deleting namespace and waiting for deletion to complete...")
-            clean_result = deployer.clean(namespace=namespace, wait_for_deletion=True, timeout=300)
+            # Clean namespace - NON-BLOCKING to prevent blocking other requests
+            logger.info(f"[Clean] Deleting namespace (non-blocking - will complete in background)...")
+            clean_result = deployer.clean(namespace=namespace, wait_for_deletion=False, timeout=60)
             cleanup_result["cleanup"]["namespace"] = clean_result
             if clean_result.get("status") == "deleted":
                 logger.info(f"[Clean] ✅ Namespace fully deleted")

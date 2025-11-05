@@ -451,9 +451,9 @@ class DroqWorkflowBuilder:
                 artifacts_dir = self.artifacts_dir
                 
                 # Create subdirectories
-                metadata_dir = self.artifacts_dir / "metadata"
-                k8s_dir = self.artifacts_dir / "k8s"
-                scripts_dir = self.artifacts_dir / "scripts"
+                metadata_dir = artifacts_dir / "metadata"
+                k8s_dir = artifacts_dir / "k8s"
+                scripts_dir = artifacts_dir / "scripts"
                 
                 metadata_dir.mkdir(exist_ok=True)
                 k8s_dir.mkdir(exist_ok=True)
@@ -464,7 +464,7 @@ class DroqWorkflowBuilder:
                 
                 # Write metadata files
                 for file_path, content in artifact_manifests.metadata.items():
-                    full_path = self.artifacts_dir / file_path
+                    full_path = artifacts_dir / file_path
                     full_path.parent.mkdir(parents=True, exist_ok=True)
                     with open(full_path, 'w') as f:
                         import json
@@ -473,7 +473,7 @@ class DroqWorkflowBuilder:
                 
                 # Write Kubernetes manifests
                 for file_path, content in artifact_manifests.manifests.items():
-                    full_path = self.artifacts_dir / file_path
+                    full_path = artifacts_dir / file_path
                     full_path.parent.mkdir(parents=True, exist_ok=True)
                     with open(full_path, 'w') as f:
                         f.write(content)
@@ -1550,6 +1550,9 @@ monitor_port: 8222
         
         for i, compute in enumerate(computes, 1):
             sanitized_name = self._sanitize_name(compute.name)
+            # Get image name based on operation (e.g., sum -> droq-sum:latest)
+            image_name = self._get_compute_image_name(compute)
+            
             # Similar structure to sources but for compute agents
             deployment = {
                 "apiVersion": "apps/v1",
@@ -1581,7 +1584,7 @@ monitor_port: 8222
                         "spec": {
                             "containers": [{
                                 "name": sanitized_name,
-                                "image": f"droq-{sanitized_name}:latest",
+                                "image": image_name,
                                 "imagePullPolicy": "Never",
                                 "ports": [{"containerPort": 8000 + i}],
                                 "env": [
@@ -2716,6 +2719,52 @@ monitor_port: 8222
         
         return manifests
     
+    def _get_compute_image_name(self, compute: AgentConfig) -> str:
+        """Get the Docker image name for a compute agent based on its operation.
+        
+        Maps compute agent operations to their corresponding Docker images:
+        - sum -> droq-sum:latest
+        - multiply/mul -> droq-mul:latest
+        - divide/div -> droq-div:latest
+        - modulo/mod -> droq-mod:latest
+        - If no operation or unknown operation, defaults to droq-{agent_name}:latest
+        
+        Args:
+            compute: Compute agent configuration
+            
+        Returns:
+            Docker image name (e.g., "droq-sum:latest")
+        """
+        if not compute.operation:
+            # No operation specified, use agent name
+            sanitized_name = self._sanitize_name(compute.name)
+            return f"droq-{sanitized_name}:latest"
+        
+        # Map operation to image name
+        operation = compute.operation.lower()
+        operation_map = {
+            "sum": "droq-sum:latest",
+            "add": "droq-sum:latest",
+            "multiply": "droq-mul:latest",
+            "mul": "droq-mul:latest",
+            "divide": "droq-div:latest",
+            "div": "droq-div:latest",
+            "modulo": "droq-mod:latest",
+            "mod": "droq-mod:latest",
+            "average": "droq-sum:latest",  # Average might use sum image
+            "avg": "droq-sum:latest",
+            "max": "droq-sum:latest",  # Max/min might use sum image
+            "min": "droq-sum:latest",
+        }
+        
+        image_name = operation_map.get(operation)
+        if image_name:
+            return image_name
+        
+        # Unknown operation, use agent name
+        sanitized_name = self._sanitize_name(compute.name)
+        return f"droq-{sanitized_name}:latest"
+    
     def _build_compute_agent_manifests(self) -> List[Dict[str, Any]]:
         """Build compute agent manifests"""
         computes = [a for a in self.workflow_config.agents if a.type == 'compute']
@@ -2726,6 +2775,9 @@ monitor_port: 8222
         
         for i, compute in enumerate(computes, 1):
             sanitized_name = self._sanitize_name(compute.name)
+            # Get image name based on operation (e.g., sum -> droq-sum:latest)
+            image_name = self._get_compute_image_name(compute)
+            
             deployment = {
                 "apiVersion": "apps/v1",
                 "kind": "Deployment",
@@ -2756,7 +2808,7 @@ monitor_port: 8222
                         "spec": {
                             "containers": [{
                                 "name": sanitized_name,
-                                "image": f"droq-{sanitized_name}:latest",
+                                "image": image_name,
                                 "imagePullPolicy": "Never",
                                 "ports": [{"containerPort": 8000 + i}],
                                 "env": [

@@ -7,6 +7,7 @@ Provides service-friendly methods that return structured data instead of shell o
 from __future__ import annotations
 
 import logging
+import subprocess
 import yaml
 from pathlib import Path
 from typing import Dict, List, Optional, Any
@@ -112,6 +113,199 @@ class DroqWorkflowDeployer:
             context={"artifacts_dir": str(self.artifacts_dir) if self.artifacts_dir else None}
         )
     
+    def _extract_workflow_name(self) -> str:
+        """Extract workflow name from namespace or artifacts directory.
+        
+        Returns:
+            Workflow name (e.g., "flow1" from "droq-user-flow1")
+        """
+        namespace = self._get_namespace()
+        # Namespace format: droq-{user_id}-{workflow_name} or droq-{workflow_name}
+        parts = namespace.split("-")
+        if len(parts) >= 2:
+            # Take the last part as workflow name
+            return parts[-1]
+        return "workflow"
+    
+    def _check_image_exists(self, image_name: str) -> bool:
+        """Check if Docker image exists locally.
+        
+        Args:
+            image_name: Full image name (e.g., "droq-flow1-orchestrator:latest")
+            
+        Returns:
+            True if image exists, False otherwise
+        """
+        try:
+            result = subprocess.run(
+                ["docker", "image", "inspect", image_name],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            return result.returncode == 0
+        except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+            return False
+    
+    def _build_orchestrator_image(self, workflow_name: str) -> bool:
+        """Build orchestrator image if it doesn't exist.
+        
+        Args:
+            workflow_name: Workflow name
+            
+        Returns:
+            True if image exists or was built successfully, False otherwise
+        """
+        image_name = f"droq-{workflow_name}-orchestrator:latest"
+        
+        # Check if image already exists
+        if self._check_image_exists(image_name):
+            logger.info(f"[Deploy] ✅ Orchestrator image {image_name} already exists, skipping build")
+            return True
+        
+        logger.info(f"[Deploy] 🐳 Building orchestrator image {image_name}...")
+        
+        # Find repo root (artifacts_dir is typically at app/artifacts/{user}/{workflow})
+        # Or at artifacts/{user}/{workflow} in standalone mode
+        # Try to find docker/Dockerfile.workflow-orchestrator by going up from artifacts_dir
+        repo_root = self.artifacts_dir
+        dockerfile_path = None
+        
+        # Try multiple potential paths
+        potential_paths = [
+            # Go up to find repo root (app/artifacts/{user}/{workflow} -> app -> repo root)
+            repo_root.parent.parent.parent / "docker" / "Dockerfile.workflow-orchestrator",
+            # Or if artifacts is at root level (artifacts/{user}/{workflow} -> artifacts -> repo root)
+            repo_root.parent.parent / "docker" / "Dockerfile.workflow-orchestrator",
+            # Or try relative to current working directory
+            Path("docker") / "Dockerfile.workflow-orchestrator",
+            Path("../docker/Dockerfile.workflow-orchestrator"),
+            Path("../../docker/Dockerfile.workflow-orchestrator"),
+        ]
+        
+        for path in potential_paths:
+            if path.exists():
+                dockerfile_path = path
+                repo_root = path.parent.parent  # docker/ -> repo root
+                break
+        
+        if not dockerfile_path or not dockerfile_path.exists():
+            logger.warning(f"[Deploy] ⚠️ Orchestrator Dockerfile not found, trying to locate from artifacts_dir: {self.artifacts_dir}")
+            # Last resort: try to find it by searching
+            import os
+            current = self.artifacts_dir
+            while current and current != current.parent:
+                dockerfile_candidate = current / "docker" / "Dockerfile.workflow-orchestrator"
+                if dockerfile_candidate.exists():
+                    dockerfile_path = dockerfile_candidate
+                    repo_root = current
+                    break
+                current = current.parent
+            
+            if not dockerfile_path or not dockerfile_path.exists():
+                logger.warning(f"[Deploy] ⚠️ Orchestrator Dockerfile not found, skipping build")
+                return False
+        
+        try:
+            # Use docker buildx to ensure image is available locally
+            build_cmd = [
+                "docker", "buildx", "build",
+                "--load",
+                "-t", image_name,
+                "-f", str(dockerfile_path),
+                str(repo_root)
+            ]
+            
+            logger.info(f"[Deploy] Running: {' '.join(build_cmd)}")
+            result = subprocess.run(
+                build_cmd,
+                capture_output=True,
+                text=True,
+                timeout=600  # 10 minute timeout
+            )
+            
+            if result.returncode != 0:
+                logger.error(f"[Deploy] ❌ Failed to build orchestrator image: {result.stderr}")
+                return False
+            
+            # Verify image exists after build
+            if self._check_image_exists(image_name):
+                logger.info(f"[Deploy] ✅ Successfully built orchestrator image {image_name}")
+                return True
+            else:
+                logger.error(f"[Deploy] ❌ Orchestrator image {image_name} not found after build")
+                return False
+                
+        except subprocess.TimeoutExpired:
+            logger.error(f"[Deploy] ❌ Orchestrator image build timed out")
+            return False
+        except Exception as e:
+            logger.error(f"[Deploy] ❌ Error building orchestrator image: {e}", exc_info=True)
+            return False
+    
+    def _build_compute_images(self, workflow_name: str) -> None:
+        """Build compute agent images if build script exists.
+        
+        Args:
+            workflow_name: Workflow name
+        """
+        if not self.artifacts_dir:
+            return
+        
+        build_script = self.artifacts_dir / "scripts" / "build.sh"
+        if not build_script.exists():
+            logger.debug(f"[Deploy] Build script not found at {build_script}, skipping compute image builds")
+            return
+        
+        logger.info(f"[Deploy] 🛠️ Building agent images from {build_script}...")
+        
+        # Find repo root (same logic as orchestrator build)
+        # The build script expects agents/ to be at repo root, not in artifacts dir
+        repo_root = self.artifacts_dir
+        for _ in range(4):  # artifacts/{user}/{workflow} -> artifacts/{user} -> artifacts -> app -> repo root
+            if repo_root and repo_root.parent:
+                repo_root = repo_root.parent
+            else:
+                break
+        
+        # Try to find agents directory to verify repo root
+        agents_dir = repo_root / "agents"
+        if not agents_dir.exists():
+            # Try alternative: maybe artifacts is at root level
+            alt_repo_root = self.artifacts_dir
+            for _ in range(3):  # artifacts/{user}/{workflow} -> artifacts/{user} -> artifacts -> repo root
+                if alt_repo_root and alt_repo_root.parent:
+                    alt_repo_root = alt_repo_root.parent
+                else:
+                    break
+            alt_agents_dir = alt_repo_root / "agents"
+            if alt_agents_dir.exists():
+                repo_root = alt_repo_root
+        
+        try:
+            # Run build script from repo root (where agents/ directory is)
+            logger.info(f"[Deploy] Running build script from repo root: {repo_root}")
+            result = subprocess.run(
+                ["bash", str(build_script)],
+                cwd=str(repo_root),  # Run from repo root, not artifacts dir
+                capture_output=True,
+                text=True,
+                timeout=600  # 10 minute timeout
+            )
+            
+            if result.returncode != 0:
+                logger.warning(f"[Deploy] ⚠️ Build script exited with code {result.returncode}")
+                logger.warning(f"[Deploy] Build script stderr: {result.stderr[:500]}")
+                logger.warning(f"[Deploy] Build script stdout: {result.stdout[:500]}")
+            else:
+                logger.info(f"[Deploy] ✅ Agent images built successfully")
+                if result.stdout:
+                    logger.debug(f"[Deploy] Build output: {result.stdout[:200]}")
+        except subprocess.TimeoutExpired:
+            logger.warning(f"[Deploy] ⚠️ Build script timed out")
+        except Exception as e:
+            logger.warning(f"[Deploy] ⚠️ Error running build script: {e}", exc_info=True)
+    
     def deploy(self, on_progress: Optional[ProgressCallback] = None) -> DeploymentResult:
         """Deploy workflow manifests to Kubernetes.
         
@@ -129,6 +323,25 @@ class DroqWorkflowDeployer:
                 "artifacts_dir is required for deploy(). Initialize DroqWorkflowDeployer with artifacts_dir.",
                 context={}
             )
+        
+        # Before deploying, ensure required Docker images exist
+        if on_progress:
+            on_progress(0.0, "Checking Docker images...")
+        
+        workflow_name = self._extract_workflow_name()
+        logger.info(f"[Deploy] Extracted workflow name: {workflow_name}")
+        
+        # Build orchestrator image if it doesn't exist
+        if not self._build_orchestrator_image(workflow_name):
+            logger.warning(f"[Deploy] ⚠️ Orchestrator image build failed or skipped, deployment may fail")
+        
+        # Build compute agent images (this will also check and build source/sink/operator images)
+        if on_progress:
+            on_progress(0.1, "Building agent images...")
+        self._build_compute_images(workflow_name)
+        
+        if on_progress:
+            on_progress(0.2, "Starting Kubernetes deployment...")
         
         applied = []
         failed = []

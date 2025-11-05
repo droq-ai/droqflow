@@ -24,6 +24,7 @@ import { useDeploymentLogs } from "@/contexts/deploymentLogsContext";
 import StopWorkflowConfirmationModal from "@/modals/stopWorkflowConfirmationModal";
 import CleanWorkflowConfirmationModal from "@/modals/cleanWorkflowConfirmationModal";
 import BlockingOverlay from "@/components/core/blockingOverlay";
+import { UseRequestProcessor } from "@/controllers/API/services/request-processor";
 
 interface DroqWorkflowLifecycleProps {
   workflowName?: string;
@@ -70,6 +71,9 @@ export default function DroqWorkflowLifecycle({
   // Use flow name from store if not provided
   const flowName = workflowName || currentFlow?.name || "";
   const flowUserId = userId || currentFlow?.user_id?.toString() || "";
+  
+  // Get queryClient for invalidating queries
+  const { queryClient } = UseRequestProcessor();
   
   // Check if workflow is already deployed
   const { data: deploymentData, isLoading: isCheckingDeployment, refetch: refetchDeployment } =
@@ -350,8 +354,14 @@ export default function DroqWorkflowLifecycle({
   const { mutate: cleanWorkflow, isPending: isCleanPending } =
     useCleanDroqWorkflowMutation({
       onMutate: () => {
-        console.log("[DroqWorkflowLifecycle] Clean mutation onMutate - setting manual pending state");
+        console.log("[DroqWorkflowLifecycle] Clean mutation onMutate - showing overlay briefly");
         setIsCleanPendingManual(true);
+        // Hide overlay after a brief moment to show the action started, but allow navigation
+        // This gives visual feedback that cleanup started, but doesn't block navigation
+        setTimeout(() => {
+          console.log("[DroqWorkflowLifecycle] Hiding overlay to allow navigation (cleanup continues in background)");
+          setIsCleanPendingManual(false);
+        }, 1500); // Show overlay for 1.5 seconds, then hide to allow navigation
       },
       onSuccess: async (data) => {
         try {
@@ -380,49 +390,53 @@ export default function DroqWorkflowLifecycle({
             list: successList.length > 0 ? successList : ["Deployment removed successfully"],
           });
           
-          // CRITICAL: Wait for database to reflect the cleanup
-          // Keep overlay visible until deployment refetch confirms deployment is gone
-          console.log("[DroqWorkflowLifecycle] Waiting for database to update...");
+          // Immediately invalidate queries to refresh workflows list and deployment status
+          // This allows other workflows to show up immediately without blocking
+          console.log("[DroqWorkflowLifecycle] Invalidating queries to refresh workflows list...");
+          queryClient.invalidateQueries({ 
+            queryKey: ["useGetDroqDeploymentByWorkflow"],
+            refetchType: "active" // Only refetch active queries, don't block inactive ones
+          });
+          queryClient.invalidateQueries({ 
+            queryKey: ["useGetRefreshFlowsQuery"],
+            refetchType: "active"
+          });
+          queryClient.invalidateQueries({ 
+            queryKey: ["useGetDroqDeployments"],
+            refetchType: "active"
+          });
           
-          // Poll deployment status until it confirms deployment is removed
-          let attempts = 0;
-          const maxAttempts = 20; // 20 attempts * 500ms = 10 seconds max
-          const checkDeploymentRemoved = async () => {
-            attempts++;
-            console.log(`[DroqWorkflowLifecycle] Checking deployment status (attempt ${attempts}/${maxAttempts})...`);
-            
+          // HIDE OVERLAY IMMEDIATELY to allow navigation - don't wait for confirmation
+          // The cleanup is done on the backend, and queries will refresh automatically
+          console.log("[DroqWorkflowLifecycle] Hiding overlay immediately to allow navigation");
+          setIsCleanPendingManual(false);
+          
+          // Background verification: check deployment status in the background (non-blocking)
+          // This is just for logging/debugging, doesn't affect UI
+          setTimeout(async () => {
             try {
               const result = await refetchDeployment();
               const deploymentExists = result.data?.exists === true;
-              
-              console.log(`[DroqWorkflowLifecycle] Deployment exists: ${deploymentExists}`);
-              
               if (!deploymentExists) {
-                // Deployment is confirmed removed - hide overlay
-                console.log("[DroqWorkflowLifecycle] ✅ Deployment confirmed removed from database - hiding overlay");
-                setIsCleanPendingManual(false);
-                return;
-              }
-              
-              // Still exists, try again
-              if (attempts < maxAttempts) {
-                setTimeout(checkDeploymentRemoved, 500);
+                console.log("[DroqWorkflowLifecycle] ✅ Deployment confirmed removed (background check)");
               } else {
-                // Timeout - hide overlay anyway
-                console.warn("[DroqWorkflowLifecycle] ⚠️ Timeout waiting for deployment removal - hiding overlay anyway");
-                setIsCleanPendingManual(false);
+                console.warn("[DroqWorkflowLifecycle] ⚠️ Deployment still exists (background check - UI not blocked)");
+                // Do one more check after delay, but don't block UI
+                setTimeout(async () => {
+                  try {
+                    const finalCheck = await refetchDeployment();
+                    if (!finalCheck.data?.exists) {
+                      console.log("[DroqWorkflowLifecycle] ✅ Deployment confirmed removed on second background check");
+                    }
+                  } catch (error) {
+                    console.error("[DroqWorkflowLifecycle] Error in background check:", error);
+                  }
+                }, 2000);
               }
             } catch (error) {
-              console.error("[DroqWorkflowLifecycle] Error checking deployment status:", error);
-              // On error, hide overlay after a delay
-              setTimeout(() => {
-                setIsCleanPendingManual(false);
-              }, 1000);
+              console.error("[DroqWorkflowLifecycle] Error in background deployment check:", error);
             }
-          };
-          
-          // Start checking after a short delay to allow backend to process
-          setTimeout(checkDeploymentRemoved, 500);
+          }, 1000); // Background check, doesn't affect UI
         } catch (error: any) {
           console.error("[DroqWorkflowLifecycle] Error in onSuccess handler:", error);
           setErrorData({
@@ -437,6 +451,17 @@ export default function DroqWorkflowLifecycle({
       },
       onError: (error: any) => {
         console.error("[DroqWorkflowLifecycle] Clean mutation error:", error);
+        
+        // Invalidate queries to refresh workflows list even on error
+        queryClient.invalidateQueries({ 
+          queryKey: ["useGetDroqDeploymentByWorkflow"],
+          refetchType: "active"
+        });
+        queryClient.invalidateQueries({ 
+          queryKey: ["useGetRefreshFlowsQuery"],
+          refetchType: "active"
+        });
+        
         // Refetch deployment to get current database status
         refetchDeployment();
         
