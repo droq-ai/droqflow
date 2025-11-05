@@ -25,8 +25,10 @@ class ConvertResponse(BaseModel):
 
 class DeployRequest(BaseModel):
     """Request schema for workflow deployment."""
-    flow_id: str
-    environment: str = "local"
+    flow_id: Optional[str] = None
+    yaml_content: Optional[str] = None
+    workflow_version: Optional[str] = None
+    environment: Optional[str] = "local"
 
 
 class DeployResponse(BaseModel):
@@ -56,4 +58,24 @@ class DeploymentStatusResponse(BaseModel):
     status: str
     pods: List[Dict[str, Any]] = Field(default_factory=list)
     logs_url: Optional[str] = None
+
+
+class DeploymentRegisterRequest(BaseModel):
+    """Request schema for registering a deployment."""
+    workflow_id: str
+    workflow_name: str
+    namespace: str
+    metadata: Optional[Dict[str, Any]] = Field(default_factory=dict)
+
+
+class DeploymentUpdateRequest(BaseModel):
+    """Request schema for updating a deployment."""
+    status: Optional[str] = None
+    deployment_metadata: Optional[Dict[str, Any]] = None
+
+
+class DeploymentListResponse(BaseModel):
+    """Response schema for listing deployments."""
+    deployments: List[Dict[str, Any]]
+    total: int
 

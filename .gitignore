@@ -1,12 +1,14 @@
 myenv
 tmp/
-artifacts/
+./artifacts/
+app/artifacts/
 __pycache__/
 design/
 prototypes-v2/
 docs/
 example-droqflow.json
-
+.cursor/
+ restart_postgres.sh
 # This is to avoid Opencommit hook from getting pushed
 prepare-commit-msg
 # Logs

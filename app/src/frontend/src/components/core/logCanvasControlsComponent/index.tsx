@@ -8,7 +8,7 @@ const LogCanvasControls = () => {
     <Panel
       data-testid="canvas_controls"
       className="react-flow__controls !m-2 rounded-md"
-      position="bottom-left"
+      position="bottom-right"
     >
       <FlowLogsModal>
         <Button
@@ -17,7 +17,7 @@ const LogCanvasControls = () => {
           className="flex items-center !gap-1.5"
         >
           <ForwardedIconComponent name="Terminal" className="text-primary" />
-          <span className="text-mmd font-normal">Logs</span>
+          <span className="text-mmd font-normal">&gt;_ Runtime</span>
         </Button>
       </FlowLogsModal>
     </Panel>

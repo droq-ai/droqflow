@@ -12,8 +12,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
+from lfx.log.logger import logger
 from langflow.utils.droq.generators.did import DIDGenerator
-from langflow.utils.droq.generators.stream import StreamTopicGenerator, StreamVisibility
+from langflow.utils.droq.generators.stream import StreamTopicGenerator
+from langflow.services.droq.registry import DroqComponentRegistry
 
 
 class LangflowToDroqConverter:
@@ -26,6 +28,7 @@ class LangflowToDroqConverter:
         environment: str = "local",
         description: Optional[str] = None,
         tenant_id: Optional[str] = None,
+        settings_service: Optional[Any] = None,
     ):
         """
         Initialize converter with workflow metadata.
@@ -35,6 +38,7 @@ class LangflowToDroqConverter:
             workflow_version: Version of the workflow
             environment: Environment name (local, remote, etc.)
             description: Optional workflow description
+            settings_service: Optional settings service for registry component cache loading
         """
         self.workflow_name = workflow_name
         self.workflow_version = workflow_version
@@ -49,15 +53,17 @@ class LangflowToDroqConverter:
         self.did_generator = DIDGenerator(workflow_name, workflow_version)
         self.stream_generator = StreamTopicGenerator(workflow_name, environment)
         
-        # Node type mapping
-        self.node_type_map = {
-            "Stream Source": "stream-source",
-            "Compute": "compute",
-            "Condition": "condition",
-            "Split Stream": "split",
-            "Merge Stream": "merge",
-            "Stream Sink": "stream-sink",
-        }
+        # Initialize component registry for dynamic mapping
+        # Registry now uses Langflow's component metadata system (no YAML mappings)
+        # Pass settings_service if available to help with component cache loading
+        self.registry = DroqComponentRegistry(
+            component_cache=None,  # Will load from Langflow's cache
+            settings_service=settings_service
+        )
+        
+        # Build node type mapping from registry for backward compatibility
+        # This will be populated dynamically from component metadata
+        self.node_type_map = {}
     
     def convert(self, langflow_json: Dict[str, Any]) -> str:
         """
@@ -69,15 +75,45 @@ class LangflowToDroqConverter:
         Returns:
             Droq YAML content as string
         """
-        # Extract nodes and edges from Langflow JSON
-        nodes = self._extract_nodes(langflow_json)
-        edges = self._extract_edges(langflow_json)
+        import traceback
+        import sys
         
-        # Build stream graph from edges
-        stream_graph = self._build_stream_graph(nodes, edges)
-        
-        # Convert nodes to Droq format
-        droq_nodes = self._convert_nodes(nodes, stream_graph)
+        try:
+            logger.debug("[CONVERTER] Extracting nodes...")
+            # Extract nodes and edges from Langflow JSON
+            nodes = self._extract_nodes(langflow_json)
+            logger.debug(f"[CONVERTER] Found {len(nodes)} nodes")
+            
+            logger.debug("[CONVERTER] Extracting edges...")
+            edges = self._extract_edges(langflow_json)
+            logger.debug(f"[CONVERTER] Found {len(edges)} edges")
+            
+            logger.debug("[CONVERTER] Building stream graph...")
+            # Build stream graph from edges
+            stream_graph = self._build_stream_graph(nodes, edges)
+            logger.debug("[CONVERTER] Stream graph built")
+            
+            logger.debug("[CONVERTER] Converting nodes to Droq format...")
+            # Convert nodes to Droq format
+            droq_nodes = self._convert_nodes(nodes, stream_graph)
+            logger.debug(f"[CONVERTER] Converted {len(droq_nodes)} nodes")
+        except KeyError as ke:
+            error_tb = traceback.format_exc()
+            error_key = str(ke) if ke.args else "unknown"
+            logger.error(f"[CONVERTER] KeyError in convert() method (key: '{error_key}'):")
+            print(f"\n{'='*80}", file=sys.stderr)
+            print(f"[CONVERTER] KEYERROR: Missing key '{error_key}'", file=sys.stderr)
+            print(f"Full traceback:\n{error_tb}", file=sys.stderr)
+            print(f"{'='*80}\n", file=sys.stderr)
+            raise
+        except Exception as e:
+            error_tb = traceback.format_exc()
+            logger.error(f"[CONVERTER] Unexpected error in convert(): {e}")
+            print(f"\n{'='*80}", file=sys.stderr)
+            print(f"[CONVERTER] ERROR: {type(e).__name__}: {e}", file=sys.stderr)
+            print(f"Full traceback:\n{error_tb}", file=sys.stderr)
+            print(f"{'='*80}\n", file=sys.stderr)
+            raise
         
         # Generate stream declarations
         stream_declarations = self._generate_stream_declarations(nodes, edges, stream_graph)
@@ -160,11 +196,20 @@ class LangflowToDroqConverter:
     
     def _extract_nodes(self, langflow_json: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Extract nodes from Langflow JSON structure."""
-        data = langflow_json.get("data", {})
+        # Handle both cases:
+        # 1. Full structure: {"data": {"nodes": [...]}}
+        # 2. Just data dict: {"nodes": [...]} (from flow.data)
+        if "data" in langflow_json and isinstance(langflow_json["data"], dict):
+            data = langflow_json["data"]
+        else:
+            # Assume langflow_json IS the data dict
+            data = langflow_json
+        
         nodes = data.get("nodes", [])
         
         # Filter out note nodes and only keep actual component nodes
         component_nodes = []
+        
         for node in nodes:
             node_data = node.get("data", {})
             node_type = node_data.get("type") or node.get("type")
@@ -173,17 +218,62 @@ class LangflowToDroqConverter:
             if node_type in ["note", "noteNode"]:
                 continue
             
-            # Only include Droq component types using canonical type field
+            # Get canonical type from node structure
+            # CRITICAL: Check node_data.type FIRST (Langflow stores component type here)
+            canonical_type = node_data.get("type", "")
+            
+            # Get comp object (needed for registry check)
             comp = node_data.get("node", {})
-            canonical_type = comp.get("type", "")
-            if canonical_type in self.node_type_map:
+            if not isinstance(comp, dict):
+                comp = {}
+            
+            # Fallback to node_data.node.type if node_data.type is empty
+            if not canonical_type:
+                if isinstance(comp, dict):
+                    canonical_type = comp.get("type", "")
+            
+            # Skip if no type found or if it's a note/generic node
+            if not canonical_type or canonical_type in ["note", "noteNode", "genericNode"]:
+                continue
+            
+            # CRITICAL: Fast path check - if type contains known Droq component keywords, accept it immediately
+            canonical_type_lower = canonical_type.lower().strip()
+            is_droq_fast = (
+                ("stream" in canonical_type_lower and "source" in canonical_type_lower) or
+                ("stream" in canonical_type_lower and "sink" in canonical_type_lower) or
+                canonical_type_lower == "compute" or
+                canonical_type_lower == "condition" or
+                ("split" in canonical_type_lower and "stream" in canonical_type_lower) or
+                ("merge" in canonical_type_lower and "stream" in canonical_type_lower)
+            )
+            
+            if is_droq_fast:
                 component_nodes.append(node)
+                continue
+            
+            # Check if this is a Droq component using registry
+            # Pass the full node structure so registry can extract type from multiple paths
+            node_for_check = {"data": {"node": comp, "type": canonical_type}}
+            try:
+                is_droq = self.registry.is_droq_component(node_for_check)
+                if is_droq:
+                    component_nodes.append(node)
+            except Exception as reg_error:
+                # Component might have malformed template - skip it
+                logger.debug(f"Skipping node {node.get('id')} due to registry error: {reg_error}")
+                continue
         
+        if len(component_nodes) == 0 and len(nodes) > 0:
+            logger.warning(f"No Droq components found in {len(nodes)} nodes")
         return component_nodes
     
     def _extract_edges(self, langflow_json: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Extract edges from Langflow JSON structure."""
-        data = langflow_json.get("data", {})
+        # Handle both cases (same as _extract_nodes)
+        if "data" in langflow_json and isinstance(langflow_json["data"], dict):
+            data = langflow_json["data"]
+        else:
+            data = langflow_json
         return data.get("edges", [])
     
     def _build_stream_graph(
@@ -203,10 +293,14 @@ class LangflowToDroqConverter:
             node_id = node.get("id")
             if node_id:
                 node_data = node.get("data", {}).get("node", {})
+                if not isinstance(node_data, dict):
+                    continue
                 # Prefer canonical type over display name (display name may include numbering)
                 canonical_type = node_data.get("type", "")
                 node_type = self.node_type_map.get(canonical_type, "")
                 template = node_data.get("template", {})
+                if not isinstance(template, dict):
+                    template = {}
                 config = self._extract_config(template)
                 
                 node_map[node_id] = {
@@ -283,7 +377,8 @@ class LangflowToDroqConverter:
                     # Fetch rules from source node template
                     source_node_data = next((n.get("data", {}).get("node", {}) for n in nodes if n.get("id") == source_id), {})
                     tmpl = source_node_data.get("template", {})
-                    rules_value = tmpl.get("rules", {}).get("value")
+                    rules_field = tmpl.get("rules")
+                    rules_value = rules_field.get("value") if isinstance(rules_field, dict) else rules_field
                     rules_list = None
                     if isinstance(rules_value, str):
                         try:
@@ -354,41 +449,85 @@ class LangflowToDroqConverter:
         droq_nodes = []
         
         for node in nodes:
-            node_id = node.get("id")
-            node_data = node.get("data", {}).get("node", {})
-            canonical_type = node_data.get("type", "")
-            display_name = node_data.get("display_name", "")
-            
-            # Only convert Droq component types
-            if canonical_type not in self.node_type_map:
+            try:
+                node_id = node.get("id")
+                node_data = node.get("data", {})
+                
+                # Extract canonical type using SAME logic as _extract_nodes
+                canonical_type = node_data.get("type", "")
+                if not canonical_type:
+                    comp = node_data.get("node", {})
+                    if isinstance(comp, dict):
+                        canonical_type = comp.get("type", "")
+                
+                if not canonical_type or canonical_type in ["note", "noteNode", "genericNode"]:
+                    continue
+                
+                # Get node object and display name
+                comp = node_data.get("node", {})
+                if not isinstance(comp, dict):
+                    comp = {}
+                display_name = comp.get("display_name", "")
+                
+                # Fast path: Map canonical type to Droq type directly
+                canonical_type_lower = canonical_type.lower().strip()
+                if "stream" in canonical_type_lower and "source" in canonical_type_lower:
+                    droq_type = "stream-source"
+                elif "stream" in canonical_type_lower and "sink" in canonical_type_lower:
+                    droq_type = "stream-sink"
+                elif canonical_type_lower == "compute":
+                    droq_type = "compute"
+                elif canonical_type_lower == "condition":
+                    droq_type = "condition"
+                elif "split" in canonical_type_lower and "stream" in canonical_type_lower:
+                    droq_type = "split"
+                elif "merge" in canonical_type_lower and "stream" in canonical_type_lower:
+                    droq_type = "merge"
+                else:
+                    # Try registry as fallback
+                    node_for_check = {"data": {"node": comp, "type": canonical_type}}
+                    try:
+                        droq_type = self.registry.get_droq_type(canonical_type, node_for_check)
+                    except (KeyError, AttributeError, TypeError):
+                        droq_type = None
+                    
+                    if not droq_type:
+                        # Fallback to node_type_map for backward compatibility
+                        droq_type = self.node_type_map.get(canonical_type)
+                        if not droq_type:
+                            continue
+                
+                node_name = self._sanitize_node_name(display_name or node_id)
+                template = node_data.get("template", {})
+                if not isinstance(template, dict):
+                    template = {}
+                
+                # Generate DID
+                did = self.did_generator.generate(droq_type, node_name)
+                
+                # Extract configuration
+                config = self._extract_config(template)
+                
+                # Get streams for this node
+                node_streams = stream_graph.get(node_id, {"inputs": [], "outputs": []})
+                
+                # Build Droq node based on type
+                droq_node = self._build_droq_node(
+                    droq_type,
+                    node_name,
+                    did,
+                    config,
+                    template,
+                    node_streams,
+                    node_id,
+                )
+                
+                if droq_node:
+                    droq_nodes.append(droq_node)
+            except (KeyError, AttributeError, TypeError) as node_error:
+                # Node structure might be malformed - log and skip
+                logger.debug(f"Skipping malformed node: {node_error}")
                 continue
-            
-            droq_type = self.node_type_map[canonical_type]
-            node_name = self._sanitize_node_name(display_name or node_id)
-            template = node_data.get("template", {})
-            
-            # Generate DID
-            did = self.did_generator.generate(droq_type, node_name)
-            
-            # Extract configuration
-            config = self._extract_config(template)
-            
-            # Get streams for this node
-            node_streams = stream_graph.get(node_id, {"inputs": [], "outputs": []})
-            
-            # Build Droq node based on type
-            droq_node = self._build_droq_node(
-                droq_type,
-                node_name,
-                did,
-                config,
-                template,
-                node_streams,
-                node_id,
-            )
-            
-            if droq_node:
-                droq_nodes.append(droq_node)
         
         return droq_nodes
     
@@ -500,7 +639,8 @@ class LangflowToDroqConverter:
             # Prefer rules from template if present
             rules_from_template = None
             if isinstance(template, dict) and "rules" in template:
-                rv = template["rules"].get("value")
+                rules_field = template["rules"]
+                rv = rules_field.get("value") if isinstance(rules_field, dict) else rules_field
                 if isinstance(rv, str):
                     try:
                         rules_from_template = json.loads(rv)
@@ -572,71 +712,117 @@ class LangflowToDroqConverter:
         """Extract configuration from template fields."""
         config = {}
         
+        if not isinstance(template, dict):
+            return config
+        
+        # Helper to safely extract value from template field
+        def safe_get_value(field: Any, default: Any = None) -> Any:
+            """Safely extract value from a template field, handling missing _type."""
+            try:
+                if isinstance(field, dict):
+                    return field.get("value", default)
+                return field if field is not None else default
+            except (KeyError, AttributeError, TypeError):
+                # Silently return default - template fields may have unexpected structure
+                return default
+        
         # Extract common fields
         if "description" in template:
             # Preserve non-empty descriptions to match templates/flow.yml
-            desc_val = template["description"].get("value", "")
-            if isinstance(desc_val, str) and desc_val.strip():
-                config["description"] = desc_val
+            desc_field = template.get("description")
+            if isinstance(desc_field, dict):
+                desc_val = safe_get_value(desc_field, "")
+                if isinstance(desc_val, str) and desc_val.strip():
+                    config["description"] = desc_val
         
         if "docker_image" in template:
-            config["docker_image"] = template["docker_image"].get("value", "")
+            docker_field = template.get("docker_image")
+            if isinstance(docker_field, dict):
+                config["docker_image"] = safe_get_value(docker_field, "")
         
         if "parameters" in template:
-            params_value = template["parameters"].get("value", [])
-            if isinstance(params_value, list):
-                # Convert list of strings to dict if possible, otherwise keep as list
-                if params_value and isinstance(params_value[0], str):
-                    # For now, keep as list in config
-                    config["parameters"] = params_value
+            params_field = template.get("parameters")
+            if isinstance(params_field, dict):
+                params_value = safe_get_value(params_field, [])
+                if isinstance(params_value, list):
+                    # Convert list of strings to dict if possible, otherwise keep as list
+                    if params_value and isinstance(params_value[0], str):
+                        # For now, keep as list in config
+                        config["parameters"] = params_value
         
         # Do not place 'expression' inside config; it belongs at node top-level
         
         # Do not place 'rules' inside config; they belong at node top-level
         
         if "strategy" in template:
-            config["strategy"] = template["strategy"].get("value", "wait_all")
-            # Also expose merge_strategy to mirror templates/flow.yml naming
-            # (kept for compatibility with existing examples)
-            config.setdefault("merge_strategy", config["strategy"])
+            strategy_field = template.get("strategy")
+            if isinstance(strategy_field, dict):
+                config["strategy"] = safe_get_value(strategy_field, "wait_all")
+                # Also expose merge_strategy to mirror templates/flow.yml naming
+                # (kept for compatibility with existing examples)
+                config.setdefault("merge_strategy", config["strategy"])
         
         if "timeout_ms" in template:
-            config["timeout_ms"] = template["timeout_ms"].get("value", 5000)
+            timeout_field = template.get("timeout_ms")
+            if isinstance(timeout_field, dict):
+                config["timeout_ms"] = safe_get_value(timeout_field, 5000)
         
         if "combine_method" in template:
-            config["combine_method"] = template["combine_method"].get("value", "object")
+            combine_field = template.get("combine_method")
+            if isinstance(combine_field, dict):
+                config["combine_method"] = safe_get_value(combine_field, "object")
         
         if "broadcast_mode" in template:
-            config["broadcast_mode"] = template["broadcast_mode"].get("value", True)
+            broadcast_field = template.get("broadcast_mode")
+            if isinstance(broadcast_field, dict):
+                config["broadcast_mode"] = safe_get_value(broadcast_field, True)
         
         if "type" in template:
-            config["type"] = template["type"].get("value", "console")
+            type_field = template.get("type")
+            if isinstance(type_field, dict):
+                config["type"] = safe_get_value(type_field, "console")
         
         if "encryption" in template:
-            config["encryption"] = template["encryption"].get("value", False)
+            encryption_field = template.get("encryption")
+            if isinstance(encryption_field, dict):
+                config["encryption"] = safe_get_value(encryption_field, False)
         
         # Source-specific fields
         if "api_mode" in template:
-            config["api_mode"] = template["api_mode"].get("value", "URL")
+            api_mode_field = template.get("api_mode")
+            if isinstance(api_mode_field, dict):
+                config["api_mode"] = safe_get_value(api_mode_field, "URL")
         
         if "api_url" in template:
-            config["api_url"] = template["api_url"].get("value", "")
+            api_url_field = template.get("api_url")
+            if isinstance(api_url_field, dict):
+                config["api_url"] = safe_get_value(api_url_field, "")
         
         if "method" in template:
-            config["method"] = template["method"].get("value", "GET")
+            method_field = template.get("method")
+            if isinstance(method_field, dict):
+                config["method"] = safe_get_value(method_field, "GET")
         
         if "curl_command" in template:
-            config["curl_command"] = template["curl_command"].get("value", "")
+            curl_field = template.get("curl_command")
+            if isinstance(curl_field, dict):
+                config["curl_command"] = safe_get_value(curl_field, "")
         
         if "database_url" in template:
-            config["database_url"] = template["database_url"].get("value", "")
+            db_url_field = template.get("database_url")
+            if isinstance(db_url_field, dict):
+                config["database_url"] = safe_get_value(db_url_field, "")
         
         if "sql_query" in template:
-            config["sql_query"] = template["sql_query"].get("value", "")
+            sql_field = template.get("sql_query")
+            if isinstance(sql_field, dict):
+                config["sql_query"] = safe_get_value(sql_field, "")
         
         # Compute-specific
         if "input_count" in template:
-            config["input_count"] = str(template["input_count"].get("value", "1"))
+            input_count_field = template.get("input_count")
+            if isinstance(input_count_field, dict):
+                config["input_count"] = str(safe_get_value(input_count_field, "1"))
         
         return config
     
@@ -646,8 +832,14 @@ class LangflowToDroqConverter:
         node_type: str,
     ) -> Dict[str, Any]:
         """Build source_code structure from template."""
-        use_docker_image = template.get("use_docker_image", {}).get("value", True)
-        use_source_code = template.get("use_source_code", {}).get("value", False)
+        if not isinstance(template, dict):
+            template = {}
+        
+        use_docker_image_field = template.get("use_docker_image")
+        use_docker_image = use_docker_image_field.get("value", True) if isinstance(use_docker_image_field, dict) else True
+        
+        use_source_code_field = template.get("use_source_code")
+        use_source_code = use_source_code_field.get("value", False) if isinstance(use_source_code_field, dict) else False
         
         # Determine agent path based on type
         agent_paths = {
@@ -663,8 +855,12 @@ class LangflowToDroqConverter:
         
         # Special default for operators: prefer Dockerfile unless an explicit image is provided
         is_operator = node_type in {"condition", "split", "merge"}
-        explicit_image = template.get("docker_image", {}).get("value") if isinstance(template, dict) else None
-        operator_force_image = template.get("use_docker_image", {}).get("value", False) if isinstance(template, dict) else False
+        
+        docker_image_field = template.get("docker_image")
+        explicit_image = docker_image_field.get("value") if isinstance(docker_image_field, dict) else None
+        
+        use_docker_image_field_check = template.get("use_docker_image")
+        operator_force_image = use_docker_image_field_check.get("value", False) if isinstance(use_docker_image_field_check, dict) else False
 
         if is_operator and not operator_force_image:
             use_source_code = True
@@ -672,7 +868,8 @@ class LangflowToDroqConverter:
 
         # Prefer Dockerfile for all nodes to satisfy SDK build expectations
         default_operator_dockerfile = "./sdk/operators/Dockerfile" if is_operator else f"{agent_path}/Dockerfile"
-        dockerfile_path = template.get("dockerfile_path", {}).get("value", default_operator_dockerfile)
+        dockerfile_path_field = template.get("dockerfile_path")
+        dockerfile_path = dockerfile_path_field.get("value", default_operator_dockerfile) if isinstance(dockerfile_path_field, dict) else default_operator_dockerfile
         return {
             "path": agent_path,
             "type": "local",
@@ -749,15 +946,39 @@ class LangflowToDroqConverter:
             node_id = node.get("id")
             node_data = node.get("data", {}).get("node", {})
             canonical_type = node_data.get("type", "")
-            if canonical_type not in self.node_type_map:
+            
+            # Get droq type using same logic as _extract_nodes (don't rely on empty node_type_map)
+            canonical_type_lower = canonical_type.lower().strip() if canonical_type else ""
+            if "stream" in canonical_type_lower and "source" in canonical_type_lower:
+                node_type = "stream-source"
+            elif "stream" in canonical_type_lower and "sink" in canonical_type_lower:
+                node_type = "stream-sink"
+            elif canonical_type_lower == "compute":
+                node_type = "compute"
+            elif canonical_type_lower == "condition":
+                node_type = "condition"
+            elif "split" in canonical_type_lower and "stream" in canonical_type_lower:
+                node_type = "split"
+            elif "merge" in canonical_type_lower and "stream" in canonical_type_lower:
+                node_type = "merge"
+            else:
                 continue
-            node_type = self.node_type_map[canonical_type]
+            
             node_streams = stream_graph.get(node_id, {"inputs": [], "outputs": []})
             
             if node_type == "stream-source":
                 sources.extend(node_streams["outputs"])
             elif node_type == "stream-sink":
-                sinks.extend(node_streams["inputs"])
+                # For sinks, generate the sink input stream for each sink node
+                # The sinks array should list these generated input streams, one per sink node
+                node_name = self._sanitize_node_name(node_data.get("display_name", ""))
+                config = self._extract_config(node_data.get("template", {}))
+                # Generate the sink input stream (pattern: .sink.<name>.in)
+                sink_input_stream = self.stream_generator.generate_input_stream(
+                    "stream-sink", node_name, config
+                )
+                if sink_input_stream not in sinks:
+                    sinks.append(sink_input_stream)
             else:
                 # Compute, condition, split, merge
                 internal.extend(node_streams["inputs"])
@@ -781,7 +1002,8 @@ class LangflowToDroqConverter:
             canonical_type = node_data.get("type", "")
             if canonical_type == "Split Stream":
                 template = node_data.get("template", {})
-                rules_value = template.get("rules", {}).get("value")
+                rules_field = template.get("rules")
+                rules_value = rules_field.get("value") if isinstance(rules_field, dict) else rules_field
                 rules_list = None
                 if isinstance(rules_value, str):
                     try:
@@ -795,7 +1017,14 @@ class LangflowToDroqConverter:
                         tgt = r.get("target")
                         if isinstance(tgt, str):
                             norm = self._normalize_stream_namespace(tgt)
-                            if ".sink." in norm:
+                            # Split rules can target sink input streams (.sink.xxx.in)
+                            # These should be added to sinks array
+                            if ".sink." in norm and ".in" in norm:
+                                # This is a generated sink input stream, add to sinks
+                                if norm not in sinks:
+                                    sinks.append(norm)
+                            elif ".sink." in norm:
+                                # This shouldn't happen, but if it does, add to sinks
                                 if norm not in sinks:
                                     sinks.append(norm)
                             else:
@@ -806,8 +1035,25 @@ class LangflowToDroqConverter:
         for node in nodes:
             node_data = node.get("data", {}).get("node", {})
             canonical_type = node_data.get("type", "")
-            if canonical_type in ("Merge Stream", "Compute", "Condition", "Split Stream"):
-                droq_type = self.node_type_map.get(canonical_type)
+            canonical_type_lower = canonical_type.lower().strip() if canonical_type else ""
+            
+            # Get droq type using same logic
+            if "stream" in canonical_type_lower and "source" in canonical_type_lower:
+                droq_type = "stream-source"
+            elif "stream" in canonical_type_lower and "sink" in canonical_type_lower:
+                droq_type = "stream-sink"
+            elif canonical_type_lower == "compute":
+                droq_type = "compute"
+            elif canonical_type_lower == "condition":
+                droq_type = "condition"
+            elif "split" in canonical_type_lower and "stream" in canonical_type_lower:
+                droq_type = "split"
+            elif "merge" in canonical_type_lower and "stream" in canonical_type_lower:
+                droq_type = "merge"
+            else:
+                continue
+            
+            if droq_type in ("merge", "compute", "condition", "split"):
                 name = self._sanitize_node_name(node_data.get("display_name", ""))
                 cfg = self._extract_config(node_data.get("template", {}))
                 # Add input stream topic for operators/compute
@@ -815,15 +1061,15 @@ class LangflowToDroqConverter:
                 if in_stream not in internal and in_stream not in source_set and in_stream not in sink_set:
                     internal.append(in_stream)
                 # Add output stream for operators that emit outputs
-                if canonical_type in ("Merge Stream", "Compute"):
+                if droq_type in ("merge", "compute"):
                     out_stream = self.stream_generator.generate_output_stream(droq_type, name, cfg)
                     if out_stream not in internal and out_stream not in source_set and out_stream not in sink_set:
                         internal.append(out_stream)
         
         namespace = f"streams.droq.{self.workflow_name}"
         
-        # Keep only real sink streams (those targeting sink namespace or collected from sink nodes)
-        sinks = [s for s in sinks if ".sink." in s]
+        # All sinks collected from sink nodes should be included (no filtering needed)
+        # The sinks array already contains streams from sink nodes' inputs
 
         return {
             "namespace": namespace,

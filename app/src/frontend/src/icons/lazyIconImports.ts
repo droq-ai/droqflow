@@ -380,6 +380,8 @@ export const lazyIconsMapping = {
     import("@/icons/supabase").then((mod) => ({ default: mod.SupabaseIcon })),
   Tavily: () =>
     import("@/icons/Tavily").then((mod) => ({ default: mod.TavilyIcon })),
+  Telegram: () =>
+    import("@/icons/Telegram").then((mod) => ({ default: mod.TelegramIcon })),
   ThumbDownCustom: () =>
     import("@/icons/thumbs").then((mod) => ({
       default: mod.ThumbDownIconCustom,

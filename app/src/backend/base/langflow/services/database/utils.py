@@ -27,8 +27,11 @@ async def initialize_database(*, fix_migration: bool = False) -> None:
         # if the exception involves tables already existing
         # we can ignore it
         if "already exists" not in str(exc):
-            msg = "Error creating DB and tables"
-            await logger.aexception(msg)
+            msg = f"Error creating DB and tables: {type(exc).__name__}: {exc}"
+            await logger.aexception(msg, exc_info=True)
+            # Log the full traceback for debugging
+            import traceback
+            await logger.aerror(f"Full traceback: {traceback.format_exc()}")
             raise RuntimeError(msg) from exc
     try:
         await database_service.check_schema_health()

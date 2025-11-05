@@ -2,6 +2,7 @@ import type { Dispatch, SetStateAction } from "react";
 import useFlowStore from "@/stores/flowStore";
 import PublishDropdown from "./deploy-dropdown";
 import PlaygroundButton from "./playground-button";
+import DroqWorkflowLifecycle from "../../droqWorkflowLifecycle";
 
 type FlowToolbarOptionsProps = {
   open: boolean;
@@ -16,6 +17,9 @@ const FlowToolbarOptions = ({
   setOpenApiModal,
 }: FlowToolbarOptionsProps) => {
   const hasIO = useFlowStore((state) => state.hasIO);
+  const currentFlow = useFlowStore((state) => state.currentFlow);
+  const workflowName = currentFlow?.name;
+  const userId = currentFlow?.user_id?.toString();
 
   return (
     <div className="flex items-center gap-1.5">
@@ -27,6 +31,10 @@ const FlowToolbarOptions = ({
           canvasOpen
         />
       </div>
+      <DroqWorkflowLifecycle
+        workflowName={workflowName}
+        userId={userId}
+      />
       <PublishDropdown
         openApiModal={openApiModal}
         setOpenApiModal={setOpenApiModal}

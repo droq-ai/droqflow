@@ -33,11 +33,36 @@ export interface DroqWorkflowStatusResponse {
   workflow_name: string;
   user_id: string;
   agents: Record<string, DroqAgentInfo>;
+  summary?: {
+    total_agents: number;
+    healthy: number;
+    degraded: number;
+    unhealthy: number;
+  };
+  workflow_status?: {
+    workflow_name: string;
+    user_id: string;
+    state: string;
+    progress: number;
+    current_stage: string;
+    errors: Array<{
+      stage: string;
+      error_type: string;
+      message: string;
+      details: Record<string, unknown>;
+      timestamp: string;
+    }>;
+    warnings: string[];
+    namespace?: string;
+    deployment_info?: Record<string, unknown>;
+    build_artifacts_path?: string;
+  };
 }
 
 interface DroqWorkflowStatusParams {
   workflow_name: string;
   user_id: string;
+  workflow_id?: string;
   limit?: number;
   since?: string;
 }
@@ -45,7 +70,7 @@ interface DroqWorkflowStatusParams {
 export const useGetDroqWorkflowStatusQuery: useQueryFunctionType<
   DroqWorkflowStatusParams,
   DroqWorkflowStatusResponse
-> = ({ workflow_name, user_id, limit = 20, since = "30m" }, options) => {
+> = ({ workflow_name, user_id, workflow_id, limit = 20, since = "30m" }, options) => {
   const { query } = UseRequestProcessor();
 
   const getWorkflowStatusFn = async (): Promise<DroqWorkflowStatusResponse> => {
@@ -62,6 +87,11 @@ export const useGetDroqWorkflowStatusQuery: useQueryFunctionType<
       limit: limit.toString(),
       since,
     });
+    
+    // Add workflow_id if provided (for job queue status lookup)
+    if (workflow_id) {
+      params.append("workflow_id", workflow_id);
+    }
 
     const response = await api.get<DroqWorkflowStatusResponse>(
       `/api/v1/droq/workflows/${workflow_name}/status?${params.toString()}`,
@@ -71,11 +101,13 @@ export const useGetDroqWorkflowStatusQuery: useQueryFunctionType<
   };
 
   const queryResult = query(
-    ["useGetDroqWorkflowStatusQuery", workflow_name, user_id, limit, since],
+    ["useGetDroqWorkflowStatusQuery", workflow_name, user_id, workflow_id, limit, since],
     getWorkflowStatusFn,
     {
       placeholderData: keepPreviousData,
+      // Defaults - can be overridden by options
       refetchOnWindowFocus: false,
+      refetchOnMount: false,
       // Use refetchInterval from options if provided, otherwise default to false
       // The parent component will pass refetchInterval based on isStreaming state
       ...options,

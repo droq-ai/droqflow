@@ -4,7 +4,7 @@ import asyncio
 import time
 from collections.abc import AsyncGenerator
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID, uuid4
 
 import orjson
@@ -441,6 +441,73 @@ async def simplified_run_flow(
             media_type="text/event-stream",
         )
 
+    # Check workflow type and route accordingly
+    workflow_type = None
+    import traceback
+    import sys
+    
+    if flow.data and isinstance(flow.data, dict):
+        # Check for explicit workflow type in metadata
+        if "_droq_metadata" in flow.data:
+            droq_meta = flow.data.get("_droq_metadata", {})
+            if isinstance(droq_meta, dict):
+                workflow_type = droq_meta.get("workflow_type")
+        
+        # If not found, detect dynamically
+        if not workflow_type:
+            try:
+                logger.info("[WORKFLOW TYPE] Starting detection...")
+                from langflow.services.droq.detection import detect_workflow_type
+                workflow_type = detect_workflow_type(flow.data)
+                logger.info(f"[WORKFLOW TYPE] Detected: {workflow_type}")
+            except KeyError as ke:
+                error_tb = traceback.format_exc()
+                error_key = str(ke) if ke.args else "unknown"
+                logger.error(f"[WORKFLOW TYPE] KeyError during detection (key: '{error_key}'):")
+                print(f"\n{'='*80}", file=sys.stderr)
+                print(f"[WORKFLOW TYPE] KEYERROR: Missing key '{error_key}'", file=sys.stderr)
+                print(f"Full traceback:\n{error_tb}", file=sys.stderr)
+                print(f"{'='*80}\n", file=sys.stderr)
+                workflow_type = "langflow"  # Default to langflow
+            except (AttributeError, TypeError) as e:
+                error_tb = traceback.format_exc()
+                logger.warning(f"[WORKFLOW TYPE] Error detecting workflow type: {e}")
+                print(f"\n{'='*80}", file=sys.stderr)
+                print(f"[WORKFLOW TYPE] ERROR: {type(e).__name__}: {e}", file=sys.stderr)
+                print(f"Full traceback:\n{error_tb}", file=sys.stderr)
+                print(f"{'='*80}\n", file=sys.stderr)
+                workflow_type = "langflow"  # Default to langflow
+            except Exception as e:
+                error_tb = traceback.format_exc()
+                logger.debug(f"[WORKFLOW TYPE] Unexpected error: {e}")
+                print(f"\n{'='*80}", file=sys.stderr)
+                print(f"[WORKFLOW TYPE] UNEXPECTED ERROR: {type(e).__name__}: {e}", file=sys.stderr)
+                print(f"Full traceback:\n{error_tb}", file=sys.stderr)
+                print(f"{'='*80}\n", file=sys.stderr)
+                workflow_type = "langflow"  # Default to langflow
+    
+    # Route based on workflow type
+    if workflow_type == "droq":
+        # Execute Droq workflow (deployment-based, not execution-based)
+        return await execute_droq_workflow_endpoint(
+            flow=flow,
+            api_key_user=api_key_user,
+            telemetry_service=telemetry_service,
+            start_time=start_time,
+        )
+    elif workflow_type == "hybrid":
+        # Execute hybrid workflow
+        return await execute_hybrid_workflow_endpoint(
+            flow=flow,
+            input_request=input_request,
+            api_key_user=api_key_user,
+            context=context,
+            stream=stream,
+            telemetry_service=telemetry_service,
+            start_time=start_time,
+        )
+    # Default: Execute Langflow workflow (original behavior)
+    
     run_id = str(uuid4())
     try:
         result = await simple_run_flow(
@@ -451,6 +518,50 @@ async def simplified_run_flow(
             context=context,
             run_id=run_id,
         )
+    except ValueError as graph_error:
+        # Graph creation failed - might be a Droq workflow that wasn't detected
+        error_msg = str(graph_error)
+        if "'_type'" in error_msg or "Error while creating graph from payload" in error_msg:
+            error_tb = traceback.format_exc()
+            logger.error(f"[GRAPH BUILD] Graph creation failed with '_type' error")
+            print(f"\n{'='*80}", file=sys.stderr)
+            print(f"[GRAPH BUILD] ERROR: Graph creation failed", file=sys.stderr)
+            print(f"Error message: {error_msg}", file=sys.stderr)
+            print(f"Full traceback:\n{error_tb}", file=sys.stderr)
+            print(f"{'='*80}\n", file=sys.stderr)
+            
+            # Try to run as Droq workflow instead
+            logger.warning("[GRAPH BUILD] Graph creation failed - attempting to run as Droq workflow...")
+            logger.info(f"[GRAPH BUILD] Flow name: {flow.name}, Flow ID: {flow.id}")
+            
+            # Force workflow type to 'droq' to bypass detection
+            # Create a modified flow data with explicit droq metadata
+            if flow.data and isinstance(flow.data, dict):
+                if "_droq_metadata" not in flow.data:
+                    flow.data["_droq_metadata"] = {}
+                if isinstance(flow.data["_droq_metadata"], dict):
+                    flow.data["_droq_metadata"]["workflow_type"] = "droq"
+                    logger.info("[GRAPH BUILD] Set workflow_type to 'droq' in metadata")
+            
+            try:
+                return await execute_droq_workflow_endpoint(
+                    flow=flow,
+                    api_key_user=api_key_user,
+                    telemetry_service=telemetry_service,
+                    start_time=start_time,
+                )
+            except Exception as droq_error:
+                import traceback
+                error_tb = traceback.format_exc()
+                logger.error(f"[GRAPH BUILD] Droq execution also failed: {droq_error}")
+                print(f"\n{'='*80}", file=sys.stderr)
+                print(f"[GRAPH BUILD] DROQ EXECUTION FAILED: {type(droq_error).__name__}: {droq_error}", file=sys.stderr)
+                print(f"Full traceback:\n{error_tb}", file=sys.stderr)
+                print(f"{'='*80}\n", file=sys.stderr)
+                # Return original graph error with context
+                raise ValueError(f"Graph creation failed (KeyError: '_type') and Droq execution also failed: {droq_error}. Original error: {graph_error}") from droq_error
+        raise
+        
         end_time = time.perf_counter()
         background_tasks.add_task(
             telemetry_service.log_package_run,

@@ -1,8 +1,8 @@
-import { FaDiscord, FaGithub } from "react-icons/fa";
+import { FaGithub } from "react-icons/fa";
 import { ForwardedIconComponent } from "@/components/common/genericIconComponent";
 import {
   DATASTAX_DOCS_URL,
-  DISCORD_URL,
+  TELEGRAM_URL,
   DOCS_URL,
   GITHUB_URL,
   TWITTER_URL,
@@ -134,14 +134,18 @@ export const AccountMenu = () => {
                 GitHub
               </span>
             </HeaderMenuItemLink>
-            <HeaderMenuItemLink newPage href={DISCORD_URL}>
+            <HeaderMenuItemLink newPage href={TELEGRAM_URL}>
               <span
-                data-testid="menu_discord_button"
-                id="menu_discord_button"
+                data-testid="menu_telegram_button"
+                id="menu_telegram_button"
                 className="flex items-center gap-2"
               >
-                <FaDiscord className="h-4 w-4 text-[#5865F2]" />
-                Discord
+                <ForwardedIconComponent
+                  strokeWidth={2}
+                  name="Telegram"
+                  className="h-4 w-4"
+                />
+                Telegram
               </span>
             </HeaderMenuItemLink>
             <HeaderMenuItemLink newPage href={TWITTER_URL}>

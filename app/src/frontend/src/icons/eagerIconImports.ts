@@ -100,6 +100,7 @@ import { SpiderIcon } from "@/icons/Spider";
 import { Streamlit } from "@/icons/Streamlit";
 import { SupabaseIcon } from "@/icons/supabase";
 import { TavilyIcon } from "@/icons/Tavily";
+import { TelegramIcon } from "@/icons/Telegram";
 import { TwelveLabsIcon } from "@/icons/TwelveLabs";
 import { ThumbDownIconCustom, ThumbUpIconCustom } from "@/icons/thumbs";
 import { UnstructuredIcon } from "@/icons/Unstructured";
@@ -219,6 +220,7 @@ export const eagerIconsMapping = {
   Streamlit: Streamlit,
   Supabase: SupabaseIcon,
   Tavily: TavilyIcon,
+  Telegram: TelegramIcon,
   ThumbDownCustom: ThumbDownIconCustom,
   ThumbUpCustom: ThumbUpIconCustom,
   TwelveLabs: TwelveLabsIcon,
