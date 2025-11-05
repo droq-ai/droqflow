@@ -18,6 +18,7 @@ import {
   FlowSidebarComponent,
 } from "./components/flowSidebarComponent";
 import Page from "./components/PageComponent";
+import { DeploymentLogsProvider } from "@/contexts/deploymentLogsContext";
 
 export default function FlowPage({ view }: { view?: boolean }): JSX.Element {
   const types = useTypesStore((state) => state.types);
@@ -169,14 +170,16 @@ export default function FlowPage({ view }: { view?: boolean }): JSX.Element {
               defaultOpen={!isMobile}
               segmentedSidebar={ENABLE_NEW_SIDEBAR}
             >
-              <FlowSearchProvider>
-                {!view && <FlowSidebarComponent isLoading={isLoading} />}
-                <main className="flex w-full overflow-hidden">
-                  <div className="h-full w-full">
-                    <Page setIsLoading={setIsLoading} />
-                  </div>
-                </main>
-              </FlowSearchProvider>
+              <DeploymentLogsProvider>
+                <FlowSearchProvider>
+                  {!view && <FlowSidebarComponent isLoading={isLoading} />}
+                  <main className="flex w-full overflow-hidden">
+                    <div className="h-full w-full">
+                      <Page setIsLoading={setIsLoading} />
+                    </div>
+                  </main>
+                </FlowSearchProvider>
+              </DeploymentLogsProvider>
             </SidebarProvider>
           </div>
         )}

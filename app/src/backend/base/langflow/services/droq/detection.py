@@ -41,9 +41,14 @@ def detect_workflow_type(
     langflow_count = 0
     
     for node in nodes:
-        if registry.is_droq_component(node):
-            droq_count += 1
-        else:
+        try:
+            if registry.is_droq_component(node):
+                droq_count += 1
+            else:
+                langflow_count += 1
+        except (KeyError, AttributeError, TypeError) as node_error:
+            # Node might have malformed template - treat as Langflow component
+            logger.debug(f"Error checking if node is Droq component: {node_error}")
             langflow_count += 1
     
     logger.debug(

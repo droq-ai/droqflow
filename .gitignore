@@ -1,6 +1,7 @@
 myenv
 tmp/
-artifacts/
+./artifacts/
+app/artifacts/
 __pycache__/
 design/
 prototypes-v2/

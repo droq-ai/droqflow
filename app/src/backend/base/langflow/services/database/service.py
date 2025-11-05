@@ -446,10 +446,14 @@ class DatabaseService(Service):
             try:
                 table.create(connection, checkfirst=True)
             except OperationalError as oe:
-                logger.warning(f"Table {table} already exists, skipping. Exception: {oe}")
+                if "already exists" in str(oe).lower() or "duplicate" in str(oe).lower():
+                    logger.debug(f"Table {table.name} already exists, skipping.")
+                else:
+                    logger.warning(f"Table {table.name} OperationalError: {oe}")
             except Exception as exc:
-                msg = f"Error creating table {table}"
-                logger.exception(msg)
+                # Log the actual exception for debugging
+                logger.error(f"Error creating table {table.name}: {type(exc).__name__}: {exc}", exc_info=True)
+                msg = f"Error creating table {table.name}: {type(exc).__name__}: {exc}"
                 raise RuntimeError(msg) from exc
 
         # Now check if the required tables exist, if not, something went wrong.

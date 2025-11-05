@@ -29,16 +29,33 @@ class DeploymentRegistry:
     """Registry for tracking Droq workflow deployments.
     
     Manages deployment lifecycle and stores metadata in the database.
+    Integrates with workflow status manager for per-workflow status tracking.
     """
     
-    def __init__(self, database_service: Any):
+    def __init__(self, database_service: Any, workflow_status_manager: Any = None):
         """Initialize deployment registry.
         
         Args:
             database_service: Database service for session management
+            workflow_status_manager: Optional workflow status manager instance
         """
         self.database_service = database_service
+        self._workflow_status_manager = workflow_status_manager
         logger.debug("DeploymentRegistry initialized")
+    
+    @property
+    def workflow_status_manager(self):
+        """Get or create workflow status manager."""
+        if self._workflow_status_manager is None:
+            from langflow.services.deps import get_state_service, get_queue_service
+            from langflow.services.droq.workflows import DroqWorkflowStatusManager
+            
+            state_service = get_state_service()
+            job_queue_service = get_queue_service()
+            self._workflow_status_manager = DroqWorkflowStatusManager(
+                state_service, job_queue_service
+            )
+        return self._workflow_status_manager
     
     async def register_deployment(
         self,
@@ -48,6 +65,7 @@ class DeploymentRegistry:
         namespace: str,
         user_id: UUID,
         metadata: Optional[Dict[str, Any]] = None,
+        status: Optional[DeploymentStatusEnum] = None,
     ) -> DroqDeployment:
         """Register a new deployment.
         
@@ -58,6 +76,7 @@ class DeploymentRegistry:
             namespace: Kubernetes namespace
             user_id: User ID who owns the deployment
             metadata: Optional additional metadata
+            status: Optional initial status (defaults to CREATED)
             
         Returns:
             Created DroqDeployment instance
@@ -67,13 +86,21 @@ class DeploymentRegistry:
             workflow_name=workflow_name,
             namespace=namespace,
             user_id=user_id,
-            status=DeploymentStatusEnum.CREATED,
+            status=status or DeploymentStatusEnum.CREATED,
             deployment_metadata=metadata,
         )
         
         session.add(deployment)
         await session.commit()
         await session.refresh(deployment)
+        
+        # Initialize workflow status in state service
+        self.workflow_status_manager.initialize_status(
+            workflow_id=workflow_id,
+            workflow_name=workflow_name,
+            user_id=str(user_id),
+            namespace=namespace,
+        )
         
         logger.info(
             f"Registered deployment {deployment.id} for workflow '{workflow_name}' "
@@ -175,10 +202,98 @@ class DeploymentRegistry:
         await session.commit()
         await session.refresh(deployment)
         
+        # Sync status to workflow status manager if workflow_status is in metadata
+        if metadata and "workflow_status" in metadata:
+            from langflow.services.droq.state import DroqWorkflowState
+            
+            ws_dict = metadata["workflow_status"]
+            # Update state service with current workflow status
+            self.workflow_status_manager.update_status(
+                workflow_id=deployment.workflow_id,
+                state=DroqWorkflowState(ws_dict.get("state", "IDLE")) if ws_dict.get("state") else None,
+                progress=ws_dict.get("progress"),
+                stage=ws_dict.get("current_stage"),
+                deployment_info=ws_dict.get("deployment_info"),
+                build_artifacts_path=ws_dict.get("build_artifacts_path"),
+                namespace=ws_dict.get("namespace") or deployment.namespace,
+            )
+        
         logger.info(
             f"Updated deployment {deployment_id} to status '{status.value}' "
             f"(workflow: {deployment.workflow_name})"
         )
+        
+        return deployment
+    
+    async def get_workflow_status(
+        self,
+        session: AsyncSession,
+        workflow_id: UUID,
+        user_id: Optional[UUID] = None,
+    ):
+        """Get workflow status from state service, with database fallback.
+        
+        Args:
+            session: Database session
+            workflow_id: Workflow/Flow ID
+            user_id: Optional user ID to verify ownership
+            
+        Returns:
+            DroqWorkflowStatus if found, None otherwise
+        """
+        # First try to get from state service (real-time)
+        status = self.workflow_status_manager.get_status(workflow_id)
+        
+        if status:
+            return status
+        
+        # Fallback to database (stored metadata)
+        deployment = await self.get_deployment_by_workflow(session, workflow_id, user_id)
+        if deployment and deployment.deployment_metadata:
+            ws_dict = deployment.deployment_metadata.get("workflow_status")
+            if ws_dict:
+                try:
+                    return self.workflow_status_manager._from_dict(ws_dict)
+                except Exception as e:
+                    logger.warning(f"Error reconstructing status from database: {e}")
+        
+        return None
+    
+    async def sync_status_to_database(
+        self,
+        session: AsyncSession,
+        workflow_id: UUID,
+        user_id: Optional[UUID] = None,
+    ) -> Optional[DroqDeployment]:
+        """Sync workflow status from state service to database.
+        
+        Args:
+            session: Database session
+            workflow_id: Workflow/Flow ID
+            user_id: Optional user ID to verify ownership
+            
+        Returns:
+            Updated DroqDeployment if found, None otherwise
+        """
+        deployment = await self.get_deployment_by_workflow(session, workflow_id, user_id)
+        if not deployment:
+            return None
+        
+        # Get current status from state service
+        status = self.workflow_status_manager.get_status(workflow_id)
+        
+        if status:
+            # Update deployment metadata with current status
+            current_metadata = deployment.deployment_metadata or {}
+            current_metadata["workflow_status"] = status.to_dict()
+            
+            return await self.update_deployment_status(
+                session=session,
+                deployment_id=deployment.id,
+                status=deployment.status,  # Keep existing status
+                metadata=current_metadata,
+                user_id=user_id,
+            )
         
         return deployment
     

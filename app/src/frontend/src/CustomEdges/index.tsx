@@ -61,7 +61,16 @@ export function DefaultEdge({
     targetY: targetYNew,
   });
 
-  const { animated, selectable, deletable, selected, ...domSafeProps } = props;
+  const { 
+    animated, 
+    selectable, 
+    deletable, 
+    selected,
+    sourcePosition, // Filter out React Flow props that shouldn't go to DOM
+    targetPosition,
+    pathOptions,
+    ...domSafeProps 
+  } = props;
 
   return (
     <BaseEdge

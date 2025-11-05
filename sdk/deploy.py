@@ -29,17 +29,31 @@ from .models import DeploymentResult, DeploymentStatus, ProgressCallback
 class DroqWorkflowDeployer:
     """Programmatic deployer for Droq workflows"""
     
-    def __init__(self, artifacts_dir: Path, kubeconfig: Optional[str] = None):
-        """Initialize deployer with artifacts directory.
+    def __init__(self, artifacts_dir: Optional[Path] = None, namespace: Optional[str] = None, kubeconfig: Optional[str] = None):
+        """Initialize deployer with artifacts directory or namespace.
         
         Args:
-            artifacts_dir: Path to artifacts directory (contains k8s/ subdirectory)
+            artifacts_dir: Path to artifacts directory (contains k8s/ subdirectory). Required for deploy(). Optional for stop/start/clean.
+            namespace: Kubernetes namespace. Required if artifacts_dir is not provided. Optional if artifacts_dir is provided (will be read from namespace.yaml).
             kubeconfig: Optional path to kubeconfig file
-        """
-        self.artifacts_dir = Path(artifacts_dir)
-        self.k8s_dir = self.artifacts_dir / "k8s"
         
-        if not self.k8s_dir.exists():
+        Note:
+            Either artifacts_dir or namespace must be provided.
+            - For deploy(): artifacts_dir is required
+            - For stop/start/clean/get_status(): Either artifacts_dir or namespace is sufficient
+        """
+        if not artifacts_dir and not namespace:
+            raise DeploymentError(
+                "Either artifacts_dir or namespace must be provided",
+                context={}
+            )
+        
+        self.artifacts_dir = Path(artifacts_dir) if artifacts_dir else None
+        self.k8s_dir = self.artifacts_dir / "k8s" if self.artifacts_dir else None
+        self._namespace = namespace
+        
+        # Only require k8s_dir if artifacts_dir is provided (needed for deploy)
+        if self.artifacts_dir and not self.k8s_dir.exists():
             raise DeploymentError(
                 f"K8s manifests directory not found: {self.k8s_dir}",
                 context={"artifacts_dir": str(artifacts_dir)}
@@ -64,6 +78,37 @@ class DroqWorkflowDeployer:
         self.rbac_v1 = client.RbacAuthorizationV1Api()
         self.custom_api = client.CustomObjectsApi() if KUBERNETES_AVAILABLE else None
     
+    def _get_namespace(self, namespace: Optional[str] = None) -> str:
+        """Get namespace from parameter, instance variable, or namespace.yaml file.
+        
+        Args:
+            namespace: Optional namespace parameter (takes precedence)
+            
+        Returns:
+            Namespace string
+            
+        Raises:
+            DeploymentError: If namespace cannot be determined
+        """
+        if namespace:
+            return namespace
+        
+        if self._namespace:
+            return self._namespace
+        
+        # Try to read from namespace.yaml
+        if self.k8s_dir:
+            ns_manifest = self.k8s_dir / "namespace.yaml"
+            if ns_manifest.exists():
+                with open(ns_manifest, 'r') as f:
+                    ns_data = yaml.safe_load(f)
+                    return ns_data.get('metadata', {}).get('name', 'droq-workflow')
+        
+        raise DeploymentError(
+            "Namespace not provided and cannot be determined from artifacts_dir",
+            context={"artifacts_dir": str(self.artifacts_dir) if self.artifacts_dir else None}
+        )
+    
     def deploy(self, on_progress: Optional[ProgressCallback] = None) -> DeploymentResult:
         """Deploy workflow manifests to Kubernetes.
         
@@ -74,8 +119,14 @@ class DroqWorkflowDeployer:
             DeploymentResult with deployment status and results
             
         Raises:
-            DeploymentError: If deployment fails
+            DeploymentError: If deployment fails or artifacts_dir is not set
         """
+        if not self.artifacts_dir or not self.k8s_dir:
+            raise DeploymentError(
+                "artifacts_dir is required for deploy(). Initialize DroqWorkflowDeployer with artifacts_dir.",
+                context={}
+            )
+        
         applied = []
         failed = []
         errors = []
@@ -267,15 +318,7 @@ class DroqWorkflowDeployer:
         Returns:
             DeploymentStatus with pod counts and readiness
         """
-        if not namespace:
-            # Read namespace from namespace.yaml
-            ns_manifest = self.k8s_dir / "namespace.yaml"
-            if ns_manifest.exists():
-                with open(ns_manifest, 'r') as f:
-                    ns_data = yaml.safe_load(f)
-                    namespace = ns_data.get('metadata', {}).get('name', 'droq-workflow')
-            else:
-                namespace = "droq-workflow"
+        namespace = self._get_namespace(namespace)
         
         try:
             pods = self.core_v1.list_namespaced_pod(namespace)
@@ -317,8 +360,194 @@ class DroqWorkflowDeployer:
                 details=e.body
             ) from e
     
+    def stop(self, namespace: Optional[str] = None, wait_for_termination: bool = True, timeout: int = 300) -> Dict[str, Any]:
+        """Stop workflow by scaling down all deployments to 0 replicas.
+        
+        This gracefully stops all pods by scaling down deployments before deleting the namespace.
+        
+        Args:
+            namespace: Workflow namespace (auto-detected if not provided)
+            wait_for_termination: If True, wait for all pods to terminate before returning
+            timeout: Maximum time in seconds to wait for pod termination
+            
+        Returns:
+            dict with stop status including scaled deployments and pod termination status
+        """
+        import time
+        
+        namespace = self._get_namespace(namespace)
+        
+        result = {
+            "namespace": namespace,
+            "scaled_deployments": [],
+            "failed_scales": [],
+            "pods_terminated": False,
+            "status": "stopped"
+        }
+        
+        try:
+            # Step 1: Scale down all deployments to 0 replicas
+            try:
+                deployments = self.apps_v1.list_namespaced_deployment(namespace)
+                for deployment in deployments.items:
+                    deployment_name = deployment.metadata.name
+                    # Skip infrastructure deployments (keep them running)
+                    infra_deployments = ["dapr-dashboard", "grafana", "loki", "nats-server", "redis", "zipkin"]
+                    if deployment_name in infra_deployments:
+                        continue
+                    
+                    try:
+                        # Scale to 0 replicas using scale API
+                        scale_body = client.V1Scale(
+                            spec=client.V1ScaleSpec(replicas=0)
+                        )
+                        self.apps_v1.patch_namespaced_deployment_scale(
+                            name=deployment_name,
+                            namespace=namespace,
+                            body=scale_body
+                        )
+                        result["scaled_deployments"].append(deployment_name)
+                    except ApiException as e:
+                        result["failed_scales"].append({
+                            "deployment": deployment_name,
+                            "error": e.reason,
+                            "status": e.status
+                        })
+            except ApiException as e:
+                if e.status != 404:  # Namespace not found is OK
+                    raise DeploymentError(
+                        f"Failed to list deployments: {e.reason}",
+                        context={"namespace": namespace},
+                        details=e.body
+                    ) from e
+            
+            # Step 2: Wait for pods to terminate if requested
+            if wait_for_termination and result["scaled_deployments"]:
+                start_time = time.time()
+                while time.time() - start_time < timeout:
+                    try:
+                        pods = self.core_v1.list_namespaced_pod(namespace)
+                        # Filter out infrastructure pods
+                        workflow_pods = [
+                            pod for pod in pods.items
+                            if not any(infra in pod.metadata.name for infra in ["dapr", "grafana", "loki", "nats", "redis", "zipkin"])
+                        ]
+                        
+                        if len(workflow_pods) == 0:
+                            result["pods_terminated"] = True
+                            break
+                        
+                        # Check if all pods are terminating
+                        all_terminating = all(
+                            pod.metadata.deletion_timestamp is not None
+                            for pod in workflow_pods
+                        )
+                        if all_terminating:
+                            # All pods are terminating, wait a bit more
+                            time.sleep(2)
+                            continue
+                        
+                        time.sleep(2)
+                    except ApiException as e:
+                        if e.status == 404:
+                            # Namespace already deleted
+                            result["pods_terminated"] = True
+                            break
+                        raise
+                
+                if not result["pods_terminated"]:
+                    result["status"] = "timeout"
+            
+            return result
+            
+        except DeploymentError:
+            raise
+        except Exception as e:
+            raise DeploymentError(
+                f"Failed to stop workflow: {e}",
+                context={"namespace": namespace},
+                details=str(e)
+            ) from e
+    
+    def start(self, namespace: Optional[str] = None, replica_count: int = 1) -> Dict[str, Any]:
+        """Start workflow by scaling up all deployments to specified replica count.
+        
+        This scales up all workflow deployments from 0 replicas to the specified count.
+        
+        Args:
+            namespace: Workflow namespace (auto-detected if not provided)
+            replica_count: Number of replicas to scale each deployment to (default: 1)
+            
+        Returns:
+            dict with start status including scaled deployments
+        """
+        namespace = self._get_namespace(namespace)
+        
+        result = {
+            "namespace": namespace,
+            "scaled_deployments": [],
+            "failed_scales": [],
+            "status": "started"
+        }
+        
+        try:
+            # Step 1: Scale up all deployments to replica_count
+            try:
+                deployments = self.apps_v1.list_namespaced_deployment(namespace)
+                for deployment in deployments.items:
+                    deployment_name = deployment.metadata.name
+                    # Skip infrastructure deployments (they should already be running)
+                    infra_deployments = ["dapr-dashboard", "grafana", "loki", "nats-server", "redis", "zipkin"]
+                    if deployment_name in infra_deployments:
+                        continue
+                    
+                    try:
+                        # Scale to replica_count using scale API
+                        scale_body = client.V1Scale(
+                            spec=client.V1ScaleSpec(replicas=replica_count)
+                        )
+                        self.apps_v1.patch_namespaced_deployment_scale(
+                            name=deployment_name,
+                            namespace=namespace,
+                            body=scale_body
+                        )
+                        result["scaled_deployments"].append(deployment_name)
+                    except ApiException as e:
+                        result["failed_scales"].append({
+                            "deployment": deployment_name,
+                            "error": e.reason,
+                            "status": e.status
+                        })
+            except ApiException as e:
+                if e.status == 404:
+                    # Namespace not found - return error
+                    raise DeploymentError(
+                        f"Namespace {namespace} not found. Cannot start workflow.",
+                        context={"namespace": namespace},
+                        details=e.body
+                    )
+                raise DeploymentError(
+                    f"Failed to list deployments: {e.reason}",
+                    context={"namespace": namespace},
+                    details=e.body
+                ) from e
+            
+            return result
+            
+        except DeploymentError:
+            raise
+        except Exception as e:
+            raise DeploymentError(
+                f"Failed to start workflow: {e}",
+                context={"namespace": namespace},
+                details=str(e)
+            ) from e
+    
     def clean(self, namespace: Optional[str] = None) -> Dict[str, Any]:
         """Clean up deployment (delete namespace).
+        
+        This will forcefully delete the namespace and all resources.
+        For graceful shutdown, use stop() first.
         
         Args:
             namespace: Workflow namespace (auto-detected if not provided)
@@ -326,14 +555,7 @@ class DroqWorkflowDeployer:
         Returns:
             dict with cleanup status
         """
-        if not namespace:
-            ns_manifest = self.k8s_dir / "namespace.yaml"
-            if ns_manifest.exists():
-                with open(ns_manifest, 'r') as f:
-                    ns_data = yaml.safe_load(f)
-                    namespace = ns_data.get('metadata', {}).get('name', 'droq-workflow')
-            else:
-                namespace = "droq-workflow"
+        namespace = self._get_namespace(namespace)
         
         try:
             self.core_v1.delete_namespace(namespace)

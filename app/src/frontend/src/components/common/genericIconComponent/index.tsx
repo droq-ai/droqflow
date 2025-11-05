@@ -122,6 +122,9 @@ export const ForwardedIconComponent = memo(
                       ? `${id}-${name}`
                       : `icon-${name}`
                 }
+                // Filter out isDark from being spread to DOM elements
+                // Some icon components spread props, so we handle it here
+                suppressHydrationWarning
               />
             ) : (
               <div

@@ -7,6 +7,7 @@ import PaginatorComponent from "@/components/common/paginatorComponent";
 import TableComponent from "@/components/core/parameterRenderComponent/components/tableComponent";
 import { useGetTransactionsQuery } from "@/controllers/API/queries/transactions";
 import { useGetDroqWorkflowStatusQuery } from "@/controllers/API/queries/droq/use-get-droq-workflow-status";
+import { useGetDroqDeploymentByWorkflow } from "@/controllers/API/queries/droq/use-get-droq-deployment";
 import useFlowsManagerStore from "@/stores/flowsManagerStore";
 import useAuthStore from "@/stores/authStore";
 import { convertUTCToLocalTimezone } from "@/utils/utils";
@@ -33,8 +34,17 @@ export default function FlowLogsModal({
   const [searchParams] = useSearchParams();
   const flowIdFromUrl = searchParams.get("id");
 
+  // Check deployment registry to get actual workflow name
+  const { data: deploymentData } = useGetDroqDeploymentByWorkflow(currentFlowId ?? flowIdFromUrl);
+  
   // Check if this is a Droq workflow
+  // Also check if there's a deployment for this workflow
   const isDroqWorkflow = useMemo(() => {
+    // If deployment exists, it's definitely a Droq workflow
+    if (deploymentData?.exists) {
+      return true;
+    }
+    
     const flowName = currentFlow?.name || "";
     // Check if flow name starts with "droq-" or has droq-related tags
     return (
@@ -42,47 +52,38 @@ export default function FlowLogsModal({
       currentFlow?.tags?.some((tag) => tag.toLowerCase().includes("droq")) ||
       currentFlow?.description?.toLowerCase().includes("droq")
     );
-  }, [currentFlow]);
+  }, [currentFlow, deploymentData]);
 
-  // Extract workflow name from flow name
+  // Extract workflow name from deployment registry first, then fallback to flow name
   // The workflow name should match what's deployed in Kubernetes
-  // Based on API testing, the workflow name in K8s is "droq-flow-101" (full name with droq- prefix)
   const workflowName = useMemo(() => {
+    // Strategy 1: Use workflow_name from deployment registry (most accurate)
+    if (deploymentData?.exists && deploymentData.deployment?.workflow_name) {
+      return deploymentData.deployment.workflow_name;
+    }
+    
     if (!isDroqWorkflow || !currentFlow?.name) return "";
     const name = currentFlow.name.trim();
     
-    // Strategy 1: Use the flow name as-is if it starts with "droq-"
-    // The Kubernetes workflow name is the full name (e.g., "droq-flow-101")
-    if (name.toLowerCase().startsWith("droq-")) {
-      return name; // Keep full name like "droq-flow-101"
-    }
-    
-    // Strategy 2: If name doesn't start with "droq-", add it
-    // This handles cases where flow is named "flow-101" but deployed as "droq-flow-101"
-    if (name.toLowerCase().includes("flow")) {
-      return `droq-${name}`;
-    }
-    
-    // Strategy 3: Check if flow data contains workflow name metadata
-    const flowData = currentFlow.data as any;
-    if (flowData?.workflow?.name) {
-      return flowData.workflow.name;
-    }
-    
-    // Strategy 4: Default - add "droq-" prefix if not present
-    return name.toLowerCase().startsWith("droq-") ? name : `droq-${name}`;
-  }, [currentFlow, isDroqWorkflow]);
+    // Strategy 2: Use the flow name as-is (backend uses flow.name directly)
+    // The Kubernetes workflow name is typically just the flow.name
+    return name;
+  }, [currentFlow, isDroqWorkflow, deploymentData]);
 
   const userId = userData?.id || "";
   
-  // Debug: Log workflow name extraction
+  // Debug: Log workflow name extraction and query status
   useEffect(() => {
     if (isDroqWorkflow && open) {
       console.log("[DroqLogs] Flow name:", currentFlow?.name);
+      console.log("[DroqLogs] Flow ID:", currentFlowId ?? flowIdFromUrl);
+      console.log("[DroqLogs] Deployment exists:", deploymentData?.exists);
+      console.log("[DroqLogs] Deployment data:", deploymentData?.deployment);
       console.log("[DroqLogs] Extracted workflow name:", workflowName);
       console.log("[DroqLogs] User ID:", userId);
+      console.log("[DroqLogs] Query enabled:", isDroqWorkflow && open && !!workflowName && !!userId);
     }
-  }, [isDroqWorkflow, open, workflowName, userId, currentFlow]);
+  }, [isDroqWorkflow, open, workflowName, userId, currentFlow, deploymentData, currentFlowId, flowIdFromUrl]);
 
   // Droq workflow status query
   // When streaming is enabled, refetch every 3 seconds

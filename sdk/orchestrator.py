@@ -62,16 +62,28 @@ def _resolve_workflow_path() -> str:
             os.path.join(flow_yaml_dir, "workflow"),
         ]
         for candidate in preferred:
-            if os.path.exists(candidate):
+            if os.path.exists(candidate) and (os.path.isfile(candidate) or os.path.islink(candidate)):
                 return candidate
         # Fallback: pick any yml/yaml, otherwise any single file
         for name in os.listdir(flow_yaml_dir):
             if name.endswith((".yml", ".yaml")):
-                return os.path.join(flow_yaml_dir, name)
-        # As a last resort, if there is exactly one file present, use it
-        files = [os.path.join(flow_yaml_dir, n) for n in os.listdir(flow_yaml_dir) if os.path.isfile(os.path.join(flow_yaml_dir, n))]
+                candidate = os.path.join(flow_yaml_dir, name)
+                if os.path.exists(candidate) and (os.path.isfile(candidate) or os.path.islink(candidate)):
+                    return candidate
+        # As a last resort, if there is exactly one file present (including symlinks), use it
+        files = []
+        for n in os.listdir(flow_yaml_dir):
+            # Skip hidden dirs like ..data, ..2025_*
+            if not n.startswith('..'):
+                candidate = os.path.join(flow_yaml_dir, n)
+                if os.path.exists(candidate) and (os.path.isfile(candidate) or os.path.islink(candidate)):
+                    files.append(candidate)
         if len(files) == 1:
             return files[0]
+        # If multiple files, prefer "workflow" if it exists
+        workflow_file = os.path.join(flow_yaml_dir, "workflow")
+        if os.path.exists(workflow_file) and (os.path.isfile(workflow_file) or os.path.islink(workflow_file)):
+            return workflow_file
 
     # 3) Defaults inside image
     for candidate in [

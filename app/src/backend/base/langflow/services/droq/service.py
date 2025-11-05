@@ -11,6 +11,7 @@ This service handles:
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, Optional
+from uuid import UUID
 
 from lfx.log.logger import logger
 
@@ -83,16 +84,50 @@ class DroqService(Service):
             if flow_data is None:
                 raise ValueError("Flow data or flow_id must be provided")
             
-            # Initialize converter
-            converter = LangflowToDroqConverter(
-                workflow_name=request.workflow_name or flow_data.get("name", "unnamed_workflow"),
-                workflow_version=request.workflow_version,
-                environment=request.environment,
-                description=request.description or flow_data.get("description", ""),
-            )
+            # Initialize converter with error handling for malformed templates
+            try:
+                converter = LangflowToDroqConverter(
+                    workflow_name=request.workflow_name or flow_data.get("name", "unnamed_workflow"),
+                    workflow_version=request.workflow_version,
+                    environment=request.environment,
+                    description=request.description or flow_data.get("description", ""),
+                    settings_service=self.settings_service,  # Pass settings_service for component cache
+                )
+            except Exception as conv_init_error:
+                logger.exception(f"Error initializing converter: {conv_init_error}")
+                raise ValueError(f"Failed to initialize workflow converter: {str(conv_init_error)}") from conv_init_error
             
-            # Perform conversion
-            yaml_content = converter.convert(flow_data)
+            # Perform conversion with comprehensive error handling
+            import traceback
+            import sys
+            
+            try:
+                logger.debug("[DROQ SERVICE] Calling converter.convert()...")
+                yaml_content = converter.convert(flow_data)
+                logger.debug("[DROQ SERVICE] Conversion successful")
+            except KeyError as ke:
+                error_tb = traceback.format_exc()
+                error_key = str(ke) if ke.args else "unknown"
+                logger.exception(f"[DROQ SERVICE] KeyError during conversion (missing key: '{error_key}'): {ke}")
+                print(f"\n{'='*80}", file=sys.stderr)
+                print(f"[DROQ SERVICE] KEYERROR IN converter.convert(): Missing key '{error_key}'", file=sys.stderr)
+                print(f"Full traceback:\n{error_tb}", file=sys.stderr)
+                print(f"{'='*80}\n", file=sys.stderr)
+                # Provide helpful error message
+                if error_key == "'_type'":
+                    raise ValueError(
+                        "Template field missing required '_type' key. This usually means a component template "
+                        "is malformed. Please check that all components have properly structured templates."
+                    ) from ke
+                raise ValueError(f"Conversion failed: Missing required key '{error_key}'") from ke
+            except Exception as conv_error:
+                error_tb = traceback.format_exc()
+                logger.exception(f"[DROQ SERVICE] Error converting workflow: {conv_error}")
+                print(f"\n{'='*80}", file=sys.stderr)
+                print(f"[DROQ SERVICE] ERROR IN converter.convert(): {type(conv_error).__name__}: {conv_error}", file=sys.stderr)
+                print(f"Full traceback:\n{error_tb}", file=sys.stderr)
+                print(f"{'='*80}\n", file=sys.stderr)
+                raise ValueError(f"Failed to convert workflow to Droq YAML: {str(conv_error)}") from conv_error
             
             # Count nodes and streams
             nodes = converter._extract_nodes(flow_data)  # pylint: disable=protected-access
@@ -241,34 +276,34 @@ class DroqService(Service):
         )
         return None
     
-    def deploy_workflow(self, request: DeployRequest) -> DeployResponse:
+    def deploy_workflow(
+        self,
+        request: DeployRequest,
+        user_id: Optional[UUID] = None,
+        flow_name: Optional[str] = None,
+    ) -> DeployResponse:
         """
-        Deploy Droq workflow to infrastructure using SDK.
+        Deploy Droq workflow to infrastructure using executor for proper lifecycle handling.
+        
+        This method uses DroqWorkflowExecutor which provides:
+        - Artifact storage in database/blob storage
+        - Deployment event logging
+        - Workflow status tracking
+        - Proper error handling
         
         Args:
             request: Deployment request
+            user_id: Optional user ID for deployment tracking (required for full lifecycle)
+            flow_name: Optional flow name (if available from endpoint)
         
         Returns:
             Deployment response with status and artifact paths
         
         Note:
-            This method integrates with the Droq SDK to build and deploy workflows.
+            This method delegates to DroqWorkflowExecutor for proper workflow lifecycle management.
+            If user_id is not provided, falls back to simple SDK deployment (for backward compatibility).
         """
         try:
-            import os
-            import sys
-            from pathlib import Path
-            
-            # Add SDK to path (handle both container and local environments)
-            _sdk_paths = ["/app/sdk", os.path.join(os.getcwd(), "sdk")]
-            for sdk_path in _sdk_paths:
-                if os.path.exists(sdk_path) and sdk_path not in sys.path:
-                    sys.path.insert(0, sdk_path)
-            
-            from sdk.build import DroqWorkflowBuilder
-            from sdk.deploy import DroqWorkflowDeployer
-            from sdk.exceptions import DroqWorkflowError
-            
             # Get YAML content from request or convert workflow
             yaml_content = request.yaml_content
             if not yaml_content and request.flow_id:
@@ -283,6 +318,58 @@ class DroqService(Service):
             
             if not yaml_content:
                 raise ValueError("YAML content or flow_id must be provided")
+            
+            # If user_id is provided, use executor for full lifecycle management
+            if user_id and request.flow_id:
+                from uuid import UUID as UUIDType
+                from langflow.services.droq.executor.droq import DroqWorkflowExecutor
+                from langflow.services.database.models.flow.model import Flow
+                
+                try:
+                    # Note: This is a synchronous method, but the executor needs a Flow object
+                    # The endpoint should handle flow loading before calling this method
+                    # For now, we'll create a minimal Flow object - the executor will work with it
+                    # The actual flow data should be loaded by the endpoint before calling this
+                    executor = DroqWorkflowExecutor(
+                        database_service=self.database_service,
+                        user_id=UUIDType(user_id) if isinstance(user_id, str) else user_id,
+                    )
+                    
+                    # Create Flow object - name will be extracted from YAML by executor if not provided
+                    flow_id = UUIDType(request.flow_id) if isinstance(request.flow_id, str) else request.flow_id
+                    user_uuid = UUIDType(user_id) if isinstance(user_id, str) else user_id
+                    
+                    # Create Flow object - the executor will use the YAML content primarily
+                    # Use flow_name if provided, otherwise executor will extract from YAML
+                    flow = Flow(
+                        id=flow_id,
+                        name=flow_name or "",  # Will be set from workflow config if empty
+                        data={},  # Not needed since we have YAML content
+                        user_id=user_uuid,
+                    )
+                    
+                    # Execute using executor (synchronous call, but executor handles async internally)
+                    deploy_response, workflow_status = executor.execute_droq_workflow(
+                        flow=flow,
+                        yaml_content=yaml_content,
+                        workflow_version=request.workflow_version,
+                    )
+                    
+                    return deploy_response
+                    
+                except Exception as executor_error:
+                    logger.warning(
+                        f"Executor deployment failed, falling back to simple SDK deployment: {executor_error}"
+                    )
+                    # Fall through to simple SDK deployment
+            
+            # Fallback: Simple SDK deployment (for backward compatibility or when user_id not provided)
+            from langflow.services.droq.utils import setup_sdk_path
+            
+            # Add SDK to path
+            setup_sdk_path()
+            
+            from sdk.build import DroqWorkflowBuilder
             
             # Build workflow artifacts using SDK (in-memory YAML support)
             builder = DroqWorkflowBuilder(yaml_content=yaml_content)
