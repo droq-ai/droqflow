@@ -45,6 +45,8 @@ export default function DroqWorkflowLifecycle({
   } | null>(null);
   const [showStopModal, setShowStopModal] = useState(false);
   const [showCleanModal, setShowCleanModal] = useState(false);
+  // Manual tracking for clean pending state to ensure overlay shows
+  const [isCleanPendingManual, setIsCleanPendingManual] = useState(false);
   
   const { setSuccessData, setErrorData } = useAlertStore();
   const currentFlow = useFlowStore((state) => state.currentFlow);
@@ -347,11 +349,13 @@ export default function DroqWorkflowLifecycle({
   // Clean mutation - removes deployment completely
   const { mutate: cleanWorkflow, isPending: isCleanPending } =
     useCleanDroqWorkflowMutation({
-      onSuccess: (data) => {
+      onMutate: () => {
+        console.log("[DroqWorkflowLifecycle] Clean mutation onMutate - setting manual pending state");
+        setIsCleanPendingManual(true);
+      },
+      onSuccess: async (data) => {
         try {
           console.log("[DroqWorkflowLifecycle] Clean mutation onSuccess", data);
-          // Refetch deployment - should return null/exists=false after clean
-          refetchDeployment();
           
           // Build success message with safe property access
           const successList: string[] = [];
@@ -376,25 +380,70 @@ export default function DroqWorkflowLifecycle({
             list: successList.length > 0 ? successList : ["Deployment removed successfully"],
           });
           
-          // Refetch deployment multiple times to ensure we get the updated status
-          setTimeout(() => {
-            refetchDeployment();
-          }, 500);
-          setTimeout(() => {
-            refetchDeployment();
-          }, 2000);
+          // CRITICAL: Wait for database to reflect the cleanup
+          // Keep overlay visible until deployment refetch confirms deployment is gone
+          console.log("[DroqWorkflowLifecycle] Waiting for database to update...");
+          
+          // Poll deployment status until it confirms deployment is removed
+          let attempts = 0;
+          const maxAttempts = 20; // 20 attempts * 500ms = 10 seconds max
+          const checkDeploymentRemoved = async () => {
+            attempts++;
+            console.log(`[DroqWorkflowLifecycle] Checking deployment status (attempt ${attempts}/${maxAttempts})...`);
+            
+            try {
+              const result = await refetchDeployment();
+              const deploymentExists = result.data?.exists === true;
+              
+              console.log(`[DroqWorkflowLifecycle] Deployment exists: ${deploymentExists}`);
+              
+              if (!deploymentExists) {
+                // Deployment is confirmed removed - hide overlay
+                console.log("[DroqWorkflowLifecycle] ✅ Deployment confirmed removed from database - hiding overlay");
+                setIsCleanPendingManual(false);
+                return;
+              }
+              
+              // Still exists, try again
+              if (attempts < maxAttempts) {
+                setTimeout(checkDeploymentRemoved, 500);
+              } else {
+                // Timeout - hide overlay anyway
+                console.warn("[DroqWorkflowLifecycle] ⚠️ Timeout waiting for deployment removal - hiding overlay anyway");
+                setIsCleanPendingManual(false);
+              }
+            } catch (error) {
+              console.error("[DroqWorkflowLifecycle] Error checking deployment status:", error);
+              // On error, hide overlay after a delay
+              setTimeout(() => {
+                setIsCleanPendingManual(false);
+              }, 1000);
+            }
+          };
+          
+          // Start checking after a short delay to allow backend to process
+          setTimeout(checkDeploymentRemoved, 500);
         } catch (error: any) {
           console.error("[DroqWorkflowLifecycle] Error in onSuccess handler:", error);
           setErrorData({
             title: "Error Processing Response",
             list: [error?.message || "An unexpected error occurred while processing the response"],
           });
+          // Hide overlay after error
+          setTimeout(() => {
+            setIsCleanPendingManual(false);
+          }, 1000);
         }
       },
       onError: (error: any) => {
         console.error("[DroqWorkflowLifecycle] Clean mutation error:", error);
         // Refetch deployment to get current database status
         refetchDeployment();
+        
+        // Wait a bit before hiding overlay on error to ensure user sees the error
+        setTimeout(() => {
+          setIsCleanPendingManual(false);
+        }, 1000);
         
         // Extract error message from various possible error formats
         let errorMessage = "Failed to clean workflow";
@@ -431,14 +480,29 @@ export default function DroqWorkflowLifecycle({
         return;
       }
       
+      console.log("[DroqWorkflowLifecycle] handleConfirmClean called", {
+        flowName,
+        flowUserId,
+        isCleanPending,
+        isCleanPendingManual,
+      });
+      
+      // Set manual pending state IMMEDIATELY to show overlay
+      console.log("[DroqWorkflowLifecycle] Setting isCleanPendingManual to true");
+      setIsCleanPendingManual(true);
+      
       // Close modal first
       setShowCleanModal(false);
       
-      // Call clean endpoint
+      // Call clean endpoint - this should set isCleanPending to true
+      console.log("[DroqWorkflowLifecycle] Calling cleanWorkflow mutation...");
       cleanWorkflow({
         workflow_name: flowName,
         user_id: flowUserId,
       });
+      
+      // Log after calling mutation to see if isCleanPending changes
+      console.log("[DroqWorkflowLifecycle] cleanWorkflow mutation called, isCleanPending should be true now");
     } catch (error: any) {
       console.error("[DroqWorkflowLifecycle] Error in handleConfirmClean:", error);
       setErrorData({
@@ -463,7 +527,9 @@ export default function DroqWorkflowLifecycle({
   const isDeployedForUI = isDeployed || isDeployingState;
   
   // Blocking overlay - show during deploy, stop, start, and clean operations
-  const shouldShowOverlay = isDeployPending || isStopPending || isStartPending || isStopping || isCleanPending;
+  // Use manual pending state OR mutation pending state for clean operation
+  const isCleanPendingFinal = isCleanPending || isCleanPendingManual;
+  const shouldShowOverlay = isDeployPending || isStopPending || isStartPending || isStopping || isCleanPendingFinal;
   const overlayMessage = isDeployPending ? "Deploying Workflow" : isStopPending || isStopping ? "Stopping Workflow" : isStartPending ? "Starting Workflow" : "Cleaning Workflow";
   const overlaySubMessage = isDeployPending
     ? "Building artifacts and deploying to Kubernetes. This may take a few moments..."
@@ -471,7 +537,22 @@ export default function DroqWorkflowLifecycle({
     ? "Scaling down pods. This may take a few moments..."
     : isStartPending
     ? "Scaling up pods. This may take a few moments..."
-    : "Removing deployment, namespace, artifacts, and logs. This may take a few moments...";
+    : "Stopping pods, deleting namespace, removing artifacts, logs, and deployment record. Please wait until all cleanup is complete...";
+  
+  // Debug logging for overlay visibility - log whenever any pending state changes
+  useEffect(() => {
+    console.log("[DroqWorkflowLifecycle] Overlay state check", {
+      isDeployPending,
+      isStopPending,
+      isStartPending,
+      isStopping,
+      isCleanPending,
+      isCleanPendingManual,
+      isCleanPendingFinal,
+      shouldShowOverlay,
+      overlayMessage,
+    });
+  }, [shouldShowOverlay, isDeployPending, isStopPending, isStartPending, isStopping, isCleanPending, isCleanPendingManual, isCleanPendingFinal, overlayMessage]);
   
   return (
     <>
@@ -552,12 +633,13 @@ export default function DroqWorkflowLifecycle({
             )}
           
             {/* Clean button - always visible when deployment exists (icon only) */}
+            {/* Allow cleaning even when stuck in deploying state - this is the way to recover from stuck deployments */}
             <ShadTooltip content="Remove deployment completely (deletes namespace, artifacts, logs, and deployment record)">
               <button
                 onClick={() => {
                   setShowCleanModal(true);
                 }}
-                disabled={isLoading || isCleanPending || isDeployingState}
+                disabled={isLoading || isCleanPending}
                 className="flex items-center gap-1.5 rounded-md border bg-background px-2 py-1.5 text-sm transition-colors hover:bg-accent hover:text-destructive disabled:opacity-50 disabled:cursor-not-allowed"
                 data-testid="droq-clean-button"
               >

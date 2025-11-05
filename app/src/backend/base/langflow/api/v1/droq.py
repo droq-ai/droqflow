@@ -858,43 +858,88 @@ async def get_workflow_status_with_logs(
                         workflow_health = health_client.get_workflow_health(user_id, workflow_name)
                         
                         # Transition from DEPLOYING to RUNNING if pods are actually running
-                        if status.state == DroqWorkflowState.DEPLOYING and len(workflow_health) > 0:
-                            # Check if we have at least one healthy or running pod
-                            has_running_pods = False
+                        # Check if we have running pods and update database status accordingly
+                        # This works even if state service status is None or missing
+                        if len(workflow_health) > 0:
+                            # Count running and ready pods
+                            total_pods = 0
+                            running_pods = 0
+                            ready_pods = 0
+                            
                             for agent_health in workflow_health.values():
                                 for pod in agent_health.pods:
-                                    if pod.phase == "Running" and pod.ready:
-                                        has_running_pods = True
-                                        break
-                                if has_running_pods:
-                                    break
+                                    total_pods += 1
+                                    if pod.phase == "Running":
+                                        running_pods += 1
+                                        if pod.ready:
+                                            ready_pods += 1
                             
-                            if has_running_pods:
-                                logger.info(f"[Status] ✅ Pods are running - transitioning from DEPLOYING to RUNNING")
-                                status.update_state(DroqWorkflowState.RUNNING, "Pods are running")
-                                status.update_progress(1.0, "Running")
-                                status_manager.set_status(workflow_uuid, status)
+                            # Check if we should transition to RUNNING based on pod status
+                            # This works regardless of state service status
+                            should_update_db = False
+                            
+                            if running_pods > 0:
+                                # Check if we have a reasonable number of pods running
+                                min_ready_ratio = 0.3  # At least 30% of pods should be ready
+                                min_ready_count = max(1, int(total_pods * min_ready_ratio)) if total_pods > 0 else 1
                                 
-                                # Also update database deployment status
+                                # If we have enough ready pods, or if we have running pods and total is small (early deployment)
+                                should_transition = (
+                                    ready_pods >= min_ready_count or
+                                    (running_pods >= 2 and total_pods <= 5) or  # Early deployment: 2+ running out of small total
+                                    (running_pods >= 3)  # At least 3 pods running
+                                )
+                                
+                                if should_transition:
+                                    # Update state service if status exists
+                                    if status and status.state in (DroqWorkflowState.DEPLOYING, DroqWorkflowState.BUILDING):
+                                        logger.info(f"[Status] ✅ Pods are running ({running_pods}/{total_pods} running, {ready_pods} ready) - transitioning from {status.state.value} to RUNNING")
+                                        status.update_state(DroqWorkflowState.RUNNING, "Pods are running")
+                                        status.update_progress(1.0, "Running")
+                                        status_manager.set_status(workflow_uuid, status)
+                                        should_update_db = True
+                                    elif not status:
+                                        # Status doesn't exist in state service, but pods are running - update DB anyway
+                                        logger.info(f"[Status] ✅ Pods are running ({running_pods}/{total_pods} running, {ready_pods} ready) but no state service status - updating DB to RUNNING")
+                                        should_update_db = True
+                            
+                            # Update database deployment status - CRITICAL for frontend
+                            # This should happen even if state service status is None
+                            if should_update_db or (running_pods >= 3 and total_pods > 0):
                                 try:
                                     from langflow.services.database.models.droq_deployment.model import DeploymentStatusEnum
                                     database_service = get_db_service()
                                     deployment_registry = DeploymentRegistry(database_service)
                                     async with database_service.with_session() as db_session:
+                                        # Try to find deployment by workflow_id
                                         deployment = await deployment_registry.get_deployment_by_workflow(
-                                            db_session, workflow_uuid, user_id=None
+                                            db_session, workflow_uuid, user_id=user_id
                                         )
                                         if deployment:
-                                            await deployment_registry.update_deployment_status(
-                                                db_session,
-                                                deployment.id,
-                                                DeploymentStatusEnum.RUNNING,
-                                                user_id=None,
-                                            )
-                                            await db_session.commit()
-                                            logger.info(f"[Status] ✅ Updated deployment {deployment.id} status to RUNNING")
+                                            # Update if status is DEPLOYING (or if we have many running pods)
+                                            if deployment.status == DeploymentStatusEnum.DEPLOYING:
+                                                await deployment_registry.update_deployment_status(
+                                                    db_session,
+                                                    deployment.id,
+                                                    DeploymentStatusEnum.RUNNING,
+                                                    user_id=None,
+                                                )
+                                                await db_session.commit()
+                                                logger.info(f"[Status] ✅ Updated deployment {deployment.id} status from DEPLOYING to RUNNING in database ({running_pods}/{total_pods} pods running)")
+                                            elif deployment.status != DeploymentStatusEnum.RUNNING and running_pods >= 5:
+                                                # Force update if we have many running pods (likely deployment completed)
+                                                await deployment_registry.update_deployment_status(
+                                                    db_session,
+                                                    deployment.id,
+                                                    DeploymentStatusEnum.RUNNING,
+                                                    user_id=None,
+                                                )
+                                                await db_session.commit()
+                                                logger.info(f"[Status] ✅ Force updated deployment {deployment.id} status to RUNNING ({running_pods} pods running)")
+                                            else:
+                                                logger.debug(f"[Status] Deployment {deployment.id} status is {deployment.status.value}, not updating")
                                 except Exception as db_update_err:
-                                    logger.warning(f"[Status] Failed to update deployment status in DB: {db_update_err}")
+                                    logger.warning(f"[Status] Failed to update deployment status in DB: {db_update_err}", exc_info=True)
                         
                         workflow_status_data = status.to_dict()
                         
@@ -932,6 +977,8 @@ async def get_workflow_status_with_logs(
             # No workflow_id - just get health
             if namespace_exists:
                 workflow_health = health_client.get_workflow_health(user_id, workflow_name)
+            else:
+                workflow_health = {}
         
         # Get logs for each agent
         result = {
@@ -2717,106 +2764,149 @@ async def clean_workflow(
             logger.info(f"[Clean] Creating deployer with namespace: {namespace}")
             deployer = DroqWorkflowDeployer(namespace=namespace)
             
-            # Stop workflow (scale down)
-            logger.info(f"[Clean] Stopping workflow (scaling down pods)...")
+            # Stop workflow (scale down) - wait for pods to terminate
+            logger.info(f"[Clean] Stopping workflow (scaling down pods and waiting for termination)...")
             stop_result = deployer.stop(namespace=namespace, wait_for_termination=True, timeout=300)
             cleanup_result["cleanup"]["stop"] = stop_result
+            logger.info(f"[Clean] ✅ Pods stopped: {stop_result.get('pods_terminated', False)}")
             
-            # Clean namespace
-            logger.info(f"[Clean] Deleting namespace...")
-            clean_result = deployer.clean(namespace=namespace)
+            # Clean namespace - wait for deletion to complete
+            logger.info(f"[Clean] Deleting namespace and waiting for deletion to complete...")
+            clean_result = deployer.clean(namespace=namespace, wait_for_deletion=True, timeout=300)
             cleanup_result["cleanup"]["namespace"] = clean_result
+            if clean_result.get("status") == "deleted":
+                logger.info(f"[Clean] ✅ Namespace fully deleted")
+            elif clean_result.get("timeout"):
+                logger.warning(f"[Clean] ⚠️ Namespace deletion timed out (still in progress)")
+            else:
+                logger.warning(f"[Clean] ⚠️ Namespace status: {clean_result.get('status')}")
             
             logger.info(f"[Clean] ========== STEP 1 COMPLETE ==========")
         except Exception as e:
             logger.error(f"[Clean] ❌ Failed to clean Kubernetes resources: {e}", exc_info=True)
             cleanup_result["cleanup"]["kubernetes"] = {"status": "error", "error": str(e)}
         
-        # Step 2: Delete artifacts from database/storage AND filesystem
+        # Steps 2-4: Delete artifacts, logs, and deployment record in a SINGLE transaction
+        # This ensures all deletions are committed together and foreign key constraints are satisfied
         if deployment_id and database_service:
             try:
-                logger.info(f"[Clean] Step 2: Deleting artifacts for deployment {deployment_id}")
-                from langflow.services.droq.artifacts.storage import DroqArtifactStorageService
-                from langflow.services.deps import get_storage_service
-                import shutil
+                logger.info(f"[Clean] Steps 2-4: Deleting artifacts, logs, and deployment record in single transaction")
                 
                 async with database_service.with_session() as session:
-                    artifact_service = DroqArtifactStorageService(
-                        database_service=database_service,
-                        storage_service=get_storage_service(),
-                    )
-                    await artifact_service.delete_artifacts(
-                        session=session,
-                        deployment_id=deployment_id,
-                    )
-                    await session.commit()
-                    logger.info(f"[Clean] ✅ Deleted artifacts from database/storage")
-                    cleanup_result["cleanup"]["artifacts"] = {"status": "deleted", "database": "deleted"}
-            except Exception as e:
-                logger.error(f"[Clean] ❌ Failed to delete artifacts: {e}", exc_info=True)
-                cleanup_result["cleanup"]["artifacts"] = {"status": "error", "error": str(e)}
-        
-        # Step 3: Delete deployment logs
-        if deployment_id and database_service:
-            try:
-                logger.info(f"[Clean] Step 3: Deleting deployment logs for deployment {deployment_id}")
-                from langflow.services.droq.deployment.log import DroqDeploymentLogService
-                from langflow.services.database.models.droq.deployment.model import DroqDeploymentLog
-                
-                async with database_service.with_session() as session:
-                    log_service = DroqDeploymentLogService(database_service=database_service)
-                    stmt = select(DroqDeploymentLog).where(
-                        DroqDeploymentLog.deployment_id == deployment_id
-                    )
-                    result = await session.exec(stmt)
-                    logs = result.all()
-                    
-                    for log in logs:
-                        await session.delete(log)
-                    
-                    await session.commit()
-                    cleanup_result["cleanup"]["logs"] = {"status": "deleted", "count": len(logs)}
-                    logger.info(f"[Clean] ✅ Deleted {len(logs)} deployment logs")
-            except Exception as e:
-                logger.error(f"[Clean] ❌ Failed to delete deployment logs: {e}", exc_info=True)
-                cleanup_result["cleanup"]["logs"] = {"status": "error", "error": str(e)}
-        
-        # Step 4: DELETE the deployment record completely
-        if deployment_id and database_service:
-            try:
-                logger.info(f"[Clean] Step 4: Deleting deployment record completely")
-                async with database_service.with_session() as session:
-                    # Update workflow status in state service first
-                    if workflow_id:
-                        state_service = get_state_service()
-                        queue_service = get_queue_service()
-                        status_manager = DroqWorkflowStatusManager(state_service, queue_service)
+                    # Step 2: Delete artifacts from database/storage
+                    try:
+                        logger.info(f"[Clean] Step 2: Deleting artifacts for deployment {deployment_id}")
+                        from langflow.services.droq.artifacts.storage import DroqArtifactStorageService
+                        from langflow.services.deps import get_storage_service
                         
-                        current_status = status_manager.get_status(workflow_id)
-                        if current_status:
-                            current_status.update_state(DroqWorkflowState.STOPPED, "Workflow cleaned up")
-                            current_status.update_progress(0.0, "Stopped")
-                            current_status.errors = []
-                            current_status.warnings = []
-                            status_manager.set_status(workflow_id, current_status)
-                            logger.info(f"[Clean] ✅ Updated workflow status to STOPPED")
+                        artifact_service = DroqArtifactStorageService(
+                            database_service=database_service,
+                            storage_service=get_storage_service(),
+                        )
+                        await artifact_service.delete_artifacts(
+                            session=session,
+                            deployment_id=deployment_id,
+                        )
+                        logger.info(f"[Clean] ✅ Deleted artifacts from database/storage")
+                        cleanup_result["cleanup"]["artifacts"] = {"status": "deleted", "database": "deleted"}
+                    except Exception as e:
+                        logger.error(f"[Clean] ❌ Failed to delete artifacts: {e}", exc_info=True)
+                        cleanup_result["cleanup"]["artifacts"] = {"status": "error", "error": str(e)}
                     
-                    # Delete the deployment record completely
-                    deleted = await registry.delete_deployment(
-                        session=session,
-                        deployment_id=deployment_id,
-                        user_id=current_user.id,
-                    )
+                    # Step 3: Delete deployment logs
+                    try:
+                        logger.info(f"[Clean] Step 3: Deleting deployment logs for deployment {deployment_id}")
+                        from langflow.services.database.models.droq.deployment.model import DroqDeploymentLog
+                        from sqlalchemy import delete
+                        
+                        # Use SQLAlchemy delete statement for reliable deletion
+                        delete_logs_stmt = delete(DroqDeploymentLog).where(
+                            DroqDeploymentLog.deployment_id == deployment_id
+                        )
+                        result = await session.exec(delete_logs_stmt)
+                        deleted_count = result.rowcount if hasattr(result, 'rowcount') else 0
+                        
+                        cleanup_result["cleanup"]["logs"] = {"status": "deleted", "count": deleted_count}
+                        logger.info(f"[Clean] ✅ Deleted {deleted_count} deployment logs")
+                    except Exception as e:
+                        logger.error(f"[Clean] ❌ Failed to delete deployment logs: {e}", exc_info=True)
+                        cleanup_result["cleanup"]["logs"] = {"status": "error", "error": str(e)}
                     
-                    await session.commit()
-                    if deleted:
-                        cleanup_result["cleanup"]["database"] = {"status": "deleted", "deployment_record": "removed"}
-                        logger.info(f"[Clean] ✅ Deployment record deleted completely")
-                    else:
-                        cleanup_result["cleanup"]["database"] = {"status": "error", "deployment_record": "not_found"}
-                        logger.warning(f"[Clean] ⚠️ Deployment record not found for deletion")
+                    # Step 4: Update workflow status in state service first
+                    if workflow_id:
+                        try:
+                            state_service = get_state_service()
+                            queue_service = get_queue_service()
+                            status_manager = DroqWorkflowStatusManager(state_service, queue_service)
+                            
+                            current_status = status_manager.get_status(workflow_id)
+                            if current_status:
+                                current_status.update_state(DroqWorkflowState.STOPPED, "Workflow cleaned up")
+                                current_status.update_progress(0.0, "Stopped")
+                                current_status.errors = []
+                                current_status.warnings = []
+                                status_manager.set_status(workflow_id, current_status)
+                                logger.info(f"[Clean] ✅ Updated workflow status to STOPPED")
+                        except Exception as e:
+                            logger.warning(f"[Clean] ⚠️ Failed to update workflow status: {e}")
+                    
+                    # Step 5: DELETE the deployment record completely
+                    try:
+                        logger.info(f"[Clean] Step 5: Deleting deployment record completely")
+                        from sqlalchemy import delete
+                        
+                        # First verify the deployment exists
+                        check_stmt = select(DroqDeployment).where(
+                            DroqDeployment.id == deployment_id,
+                            DroqDeployment.user_id == current_user.id,
+                        )
+                        check_result = await session.exec(check_stmt)
+                        deployment_to_delete = check_result.first()
+                        
+                        if deployment_to_delete:
+                            logger.info(f"[Clean] Found deployment to delete: id={deployment_to_delete.id}, workflow_name={deployment_to_delete.workflow_name}, status={deployment_to_delete.status}")
+                            
+                            # Use SQLAlchemy delete statement for reliable deletion
+                            delete_stmt = delete(DroqDeployment).where(
+                                DroqDeployment.id == deployment_id,
+                                DroqDeployment.user_id == current_user.id,
+                            )
+                            delete_result = await session.exec(delete_stmt)
+                            deleted_rows = delete_result.rowcount if hasattr(delete_result, 'rowcount') else 0
+                            
+                            logger.info(f"[Clean] SQL delete executed, affected rows: {deleted_rows}")
+                            
+                            # Commit ALL deletions together (artifacts, logs, deployment) in single transaction
+                            await session.commit()
+                            logger.info(f"[Clean] ✅ Committed all deletions (artifacts, logs, deployment) in single transaction")
+                            
+                            if deleted_rows == 0:
+                                logger.error(f"[Clean] ❌ CRITICAL: No rows deleted for deployment {deployment_id}!")
+                                cleanup_result["cleanup"]["database"] = {"status": "error", "deployment_record": "deletion_failed", "error": "No rows deleted"}
+                            else:
+                                # Verify deletion with a fresh query (expire session to force fresh read)
+                                await session.expire_all()
+                                verify_stmt = select(DroqDeployment).where(DroqDeployment.id == deployment_id)
+                                verify_result = await session.exec(verify_stmt)
+                                verify_deployment = verify_result.first()
+                                
+                                if verify_deployment:
+                                    logger.error(f"[Clean] ❌ CRITICAL: Deployment {deployment_id} STILL EXISTS after deletion!")
+                                    logger.error(f"[Clean] Deployment: id={verify_deployment.id}, status={verify_deployment.status}, namespace={verify_deployment.namespace}")
+                                    cleanup_result["cleanup"]["database"] = {"status": "error", "deployment_record": "deletion_failed", "error": "Deployment still exists after deletion"}
+                                else:
+                                    cleanup_result["cleanup"]["database"] = {"status": "deleted", "deployment_record": "removed", "rows_deleted": deleted_rows}
+                                    logger.info(f"[Clean] ✅ Verified: Deployment {deployment_id} is gone from database")
+                        else:
+                            cleanup_result["cleanup"]["database"] = {"status": "error", "deployment_record": "not_found"}
+                            logger.warning(f"[Clean] ⚠️ Deployment record not found for deletion")
+                    except Exception as e:
+                        logger.error(f"[Clean] ❌ Failed to delete deployment record: {e}", exc_info=True)
+                        cleanup_result["cleanup"]["database"] = {"status": "error", "error": str(e)}
+                        await session.rollback()
+                        raise
             except Exception as e:
-                logger.error(f"[Clean] ❌ Failed to delete deployment record: {e}", exc_info=True)
+                logger.error(f"[Clean] ❌ Failed to delete artifacts/logs/deployment: {e}", exc_info=True)
                 cleanup_result["cleanup"]["database"] = {"status": "error", "error": str(e)}
         
         logger.info(f"[Clean] ========== CLEANUP COMPLETE ==========")

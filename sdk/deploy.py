@@ -543,7 +543,7 @@ class DroqWorkflowDeployer:
                 details=str(e)
             ) from e
     
-    def clean(self, namespace: Optional[str] = None) -> Dict[str, Any]:
+    def clean(self, namespace: Optional[str] = None, wait_for_deletion: bool = True, timeout: int = 300) -> Dict[str, Any]:
         """Clean up deployment (delete namespace).
         
         This will forcefully delete the namespace and all resources.
@@ -551,6 +551,8 @@ class DroqWorkflowDeployer:
         
         Args:
             namespace: Workflow namespace (auto-detected if not provided)
+            wait_for_deletion: If True, wait for namespace to be fully deleted (default: True)
+            timeout: Maximum time to wait for deletion in seconds (default: 300)
             
         Returns:
             dict with cleanup status
@@ -558,10 +560,42 @@ class DroqWorkflowDeployer:
         namespace = self._get_namespace(namespace)
         
         try:
+            # Delete the namespace
             self.core_v1.delete_namespace(namespace)
+            
+            # Wait for namespace deletion to complete if requested
+            if wait_for_deletion:
+                import time
+                start_time = time.time()
+                while time.time() - start_time < timeout:
+                    try:
+                        # Try to get the namespace - if it doesn't exist, deletion is complete
+                        self.core_v1.read_namespace(namespace)
+                        # Namespace still exists, wait a bit
+                        time.sleep(2)
+                    except ApiException as e:
+                        if e.status == 404:
+                            # Namespace is deleted - success!
+                            return {
+                                "namespace": namespace,
+                                "status": "deleted",
+                                "waited_for_deletion": True
+                            }
+                        # Other error - re-raise
+                        raise
+                
+                # Timeout - namespace might still be deleting
+                return {
+                    "namespace": namespace,
+                    "status": "deleting",  # Still in progress
+                    "waited_for_deletion": True,
+                    "timeout": True
+                }
+            
             return {
                 "namespace": namespace,
-                "status": "deleted"
+                "status": "deleted",
+                "waited_for_deletion": False
             }
         except ApiException as e:
             if e.status == 404:

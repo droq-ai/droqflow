@@ -363,15 +363,49 @@ class DeploymentRegistry:
         Returns:
             True if deleted, False if not found or access denied
         """
+        logger.info(f"[DeleteDeployment] Starting deletion for deployment_id={deployment_id}, user_id={user_id}")
+        
         deployment = await self.get_deployment(session, deployment_id, user_id)
         
         if not deployment:
+            logger.warning(f"[DeleteDeployment] Deployment {deployment_id} not found or access denied")
             return False
         
-        await session.delete(deployment)
-        await session.commit()
+        logger.info(f"[DeleteDeployment] Found deployment: id={deployment.id}, workflow_name={deployment.workflow_name}, namespace={deployment.namespace}")
         
-        logger.info(f"Deleted deployment {deployment_id} (workflow: {deployment.workflow_name})")
+        # Store workflow name for logging after deletion
+        workflow_name = deployment.workflow_name
+        
+        # Delete the deployment record using SQLModel async delete
+        try:
+            # Use SQLModel async delete - this marks the object for deletion
+            await session.delete(deployment)
+            # Commit the deletion
+            await session.commit()
+            logger.info(f"[DeleteDeployment] ✅ Committed deletion for deployment {deployment_id}")
+            
+            # Flush to ensure deletion is processed
+            await session.flush()
+        except Exception as e:
+            logger.error(f"[DeleteDeployment] ❌ Error during deletion: {e}", exc_info=True)
+            await session.rollback()
+            raise
+        
+        # Verify deletion by querying again (in a fresh query to ensure we see the committed state)
+        try:
+            verify_stmt = select(DroqDeployment).where(DroqDeployment.id == deployment_id)
+            verify_result = await session.exec(verify_stmt)
+            verify_deployment = verify_result.first()
+            
+            if verify_deployment:
+                logger.error(f"[DeleteDeployment] ❌ CRITICAL: Deployment {deployment_id} still exists after deletion and commit!")
+                logger.error(f"[DeleteDeployment] Deployment details: id={verify_deployment.id}, workflow_name={verify_deployment.workflow_name}")
+                return False
+            else:
+                logger.info(f"[DeleteDeployment] ✅ Deployment {deployment_id} (workflow: {workflow_name}) deleted and verified - not found in database")
+        except Exception as e:
+            logger.warning(f"[DeleteDeployment] ⚠️ Could not verify deletion (this is usually OK): {e}")
+            # If verification fails, assume deletion succeeded (better to be optimistic)
         
         return True
 
