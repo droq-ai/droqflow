@@ -16,28 +16,22 @@ import { useSidebar } from "@/components/ui/sidebar";
 
 type DrawerType = "deployment" | "runtime" | null;
 
-const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: DrawerType) => void;}> = (
+const disabledClassName = "flex items-center justify-start !gap-1.5 text-left cursor-not-allowed opacity-50 text-muted-foreground bg-background hover:bg-slate-400";
+const enabledClassName = "flex items-center justify-start !gap-1.5 text-left";
+const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: DrawerType) => void}> = (
   {
     openDrawer,
     setOpenDrawer,
   }
 ) => {
   const disableDeplymentButton = useMemo(() => {
-      if (openDrawer === "deployment") {
-          return true;
-      }
-      return false;
+    return Boolean(openDrawer === "deployment");
   }, [openDrawer]);
 
   const disableRuntimeButton = useMemo(() => {
-      if (openDrawer === "runtime") {
-          return true;
-      }
-      return false;
+    return Boolean(openDrawer === "runtime");
   }, [openDrawer]);
   
-  const disabledClassName = "flex items-center justify-start !gap-1.5 text-left cursor-not-allowed opacity-50 text-muted-foreground bg-background hover:bg-slate-400";
-  const enabledClassName = "flex items-center justify-start !gap-1.5 text-left";
 
   const openDrawerHandler = (drawer: DrawerType) => {
     if(openDrawer !== drawer){
