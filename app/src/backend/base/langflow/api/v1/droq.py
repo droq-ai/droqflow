@@ -130,6 +130,47 @@ async def convert_workflow(
             f"(nodes: {response.nodes_count}, streams: {response.streams_count})"
         )
         
+        # Save converted YAML back to flow data for future use
+        if request.flow_id and response.yaml_content:
+            # Save YAML to local file in artifacts directory
+            try:
+                # Determine project root
+                project_root = None
+                if os.path.exists("/app"):
+                    project_root = Path("/app")
+                else:
+                    # Try to detect from current file location
+                    try:
+                        current_file = Path(__file__).resolve()
+                        # Look for app directory in the path
+                        for parent in current_file.parents:
+                            if (parent / "app").exists():
+                                project_root = parent / "app"
+                                break
+                        if project_root is None:
+                            # Fallback: use current working directory if app/artifacts exists
+                            if os.path.exists("app/artifacts"):
+                                project_root = Path("app")
+                    except Exception:
+                        pass
+                
+                if project_root:
+                    # Create artifacts directory structure: app/artifacts/{user_id}/{workflow_name}/
+                    user_id_str = str(current_user.id)
+                    workflow_name = response.workflow_name or "unnamed_workflow"
+                    yaml_dir = project_root / "artifacts" / user_id_str / workflow_name
+                    yaml_dir.mkdir(parents=True, exist_ok=True)
+                    
+                    # Save YAML file
+                    yaml_file = yaml_dir / "droqflow.yaml"
+                    yaml_file.write_text(response.yaml_content, encoding="utf-8")
+                    logger.info(f"[Convert] Saved YAML to local file: {yaml_file}")
+                else:
+                    logger.warning(f"[Convert] Could not determine project root, skipping local file save")
+            except Exception as file_error:
+                logger.warning(f"[Convert] Failed to save YAML to local file: {file_error}")
+                # Continue anyway - conversion succeeded, just file saving failed
+        
         return response
     
     except HTTPException:

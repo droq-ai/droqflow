@@ -143,7 +143,7 @@ export function createFlowYmlTemplate(): DroqWorkflow {
         },
         config: {
           description: 'Built-in sum agent - adds values from input streams',
-          docker_image: 'droq/agent-sum:v1'
+          docker_image: 'droq-sum:latest'
         },
         dependencies: {
           external: [
@@ -175,7 +175,7 @@ export function createFlowYmlTemplate(): DroqWorkflow {
         },
         config: {
           description: 'Built-in multiply agent - multiplies values from input streams',
-          docker_image: 'droq/agent-multiply:v1',
+          docker_image: 'droq-multiply:latest',
           encryption: true
         },
         dependencies: {
@@ -242,7 +242,7 @@ export function createFlowYmlTemplate(): DroqWorkflow {
         },
         config: {
           description: 'Built-in modulo agent - applies modulo operation',
-          docker_image: 'droq/agent-modulo:v1',
+          docker_image: 'droq-modulo:latest',
           parameters: { divisor: 10 }
         },
         dependencies: {
@@ -271,7 +271,7 @@ export function createFlowYmlTemplate(): DroqWorkflow {
         },
         config: {
           description: 'Built-in divide agent - divides values by specified divisor',
-          docker_image: 'droq/agent-divide:v1',
+          docker_image: 'droq-divide:latest',
           parameters: { divisor: 2 }
         },
         dependencies: {
@@ -337,7 +337,7 @@ export function createFlowYmlTemplate(): DroqWorkflow {
         },
         config: {
           description: 'Routes merged data to multiple sinks based on conditions',
-          docker_image: 'droq/agent-split:v1',
+          docker_image: 'droq-operators:latest',
           broadcast_mode: true
         },
         dependencies: {

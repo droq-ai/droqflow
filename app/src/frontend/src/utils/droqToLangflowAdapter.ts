@@ -338,19 +338,18 @@ Add each parameter value using the + button. Use global variables for sensitive 
           display_name: 'Docker Image',
           name: 'docker_image',
           type: 'str',
-          value: 'droq/agent-compute:v1',
+          value: 'droq-sum:latest',
           required: true, // Mandatory when use_source_code is false
           list: false,
           show: true,
           readonly: false,
           combobox: true, // Enable search/combobox functionality
           options: [
-            'droq/agent-compute:v1',
-            'droq/agent-sum:v1',
-            'droq/agent-mul:v1',
-            'droq/agent-div:v1',
-            'droq/agent-mod:v1',
-            'droq/agent-custom:v1',
+            'droq-sum:latest',
+            'droq-mul:latest',
+            'droq-divide:latest',
+            'droq-modulo:latest',
+            'droq-multiply:latest',
           ], // Available docker images
           info: 'Select from available docker images for the compute node',
         },
@@ -1427,19 +1426,18 @@ Add each parameter value using the + button. Use global variables for sensitive 
           display_name: 'Docker Image',
           name: 'docker_image',
           type: 'str',
-          value: node.config?.docker_image || 'droq/agent-compute:v1',
+          value: node.config?.docker_image || 'droq-sum:latest',
           required: !useSourceCode, // Required only when not using source code
           list: false,
           show: !useSourceCode, // Show only when source code is not used
           readonly: false,
           combobox: true, // Enable search/combobox functionality
           options: [
-            'droq/agent-compute:v1',
-            'droq/agent-sum:v1',
-            'droq/agent-mul:v1',
-            'droq/agent-div:v1',
-            'droq/agent-mod:v1',
-            'droq/agent-custom:v1',
+            'droq-sum:latest',
+            'droq-mul:latest',
+            'droq-divide:latest',
+            'droq-modulo:latest',
+            'droq-multiply:latest',
           ], // Available docker images
           info: 'Select from available docker images for the compute node',
         },

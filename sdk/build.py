@@ -16,6 +16,7 @@ import yaml
 import json
 import os
 import sys
+import logging
 from pathlib import Path
 from typing import Dict, List, Any, Optional, Union, Callable, Tuple
 from dataclasses import dataclass
@@ -98,6 +99,8 @@ class DroqWorkflowBuilder:
         self._source = "file" if flow_file else "string"
         self.workflow_config = None
         self.artifacts_dir = None
+        self.logger = logging.getLogger(__name__)
+        self._file_handler = None  # Track file handler for cleanup
         
     def load_workflow(self) -> WorkflowConfig:
         """Load and parse the workflow YAML (from file or string).
@@ -372,6 +375,41 @@ class DroqWorkflowBuilder:
             resources=resources
         )
     
+    def _setup_file_logging(self, artifacts_dir: Path) -> None:
+        """Set up file logging to write logs to artifacts directory.
+        
+        Args:
+            artifacts_dir: Path to artifacts directory where log file will be created
+        """
+        # Remove existing file handler if any
+        if self._file_handler:
+            self.logger.removeHandler(self._file_handler)
+            self._file_handler.close()
+        
+        # Create log file in artifacts directory
+        log_file = artifacts_dir / "build.log"
+        
+        # Create file handler
+        file_handler = logging.FileHandler(log_file, mode='a', encoding='utf-8')
+        file_handler.setLevel(logging.DEBUG)
+        
+        # Create formatter
+        formatter = logging.Formatter(
+            '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+            datefmt='%Y-%m-%d %H:%M:%S'
+        )
+        file_handler.setFormatter(formatter)
+        
+        # Add handler to logger
+        self.logger.addHandler(file_handler)
+        self.logger.setLevel(logging.DEBUG)  # Ensure we capture all levels
+        
+        # Store handler for cleanup
+        self._file_handler = file_handler
+        
+        # Log that file logging is set up
+        self.logger.info(f"File logging initialized: {log_file}")
+    
     def _generate_default_resources(self, agent_type: str) -> Dict[str, Any]:
         """Generate default resource specifications based on agent type"""
         if agent_type in ['stream-source']:
@@ -433,14 +471,7 @@ class DroqWorkflowBuilder:
         artifacts_dir = None
         
         try:
-            # Generate artifacts in-memory first
-            if on_progress:
-                on_progress(0.0, "Starting artifact generation...")
-            
-            # Use the in-memory generation method
-            artifact_manifests = self.generate_artifacts_in_memory(on_progress)
-            
-            # If store_locally=True, write to filesystem
+            # If store_locally=True, create artifacts directory and set up logging FIRST
             if store_locally:
                 # Create artifacts directory structure with user_id if available
                 if self.user_id:
@@ -449,6 +480,19 @@ class DroqWorkflowBuilder:
                     self.artifacts_dir = Path(output_dir) / self.workflow_config.name
                 self.artifacts_dir.mkdir(parents=True, exist_ok=True)
                 artifacts_dir = self.artifacts_dir
+                
+                # Set up file logging to artifacts directory BEFORE generating artifacts
+                self._setup_file_logging(artifacts_dir)
+            
+            # Generate artifacts in-memory (logging is now set up if store_locally=True)
+            if on_progress:
+                on_progress(0.0, "Starting artifact generation...")
+            
+            # Use the in-memory generation method
+            artifact_manifests = self.generate_artifacts_in_memory(on_progress)
+            
+            # If store_locally=True, write to filesystem
+            if store_locally:
                 
                 # Create subdirectories
                 metadata_dir = artifacts_dir / "metadata"
@@ -1550,8 +1594,20 @@ monitor_port: 8222
         
         for i, compute in enumerate(computes, 1):
             sanitized_name = self._sanitize_name(compute.name)
-            # Get image name based on operation (e.g., sum -> droq-sum:latest)
-            image_name = self._get_compute_image_name(compute)
+            # Get image name directly from config.docker_image (no fallbacks, no defaults)
+            self.logger.debug(f"[_generate_compute_manifests] Processing compute: name={compute.name}, config={compute.config}")
+            try:
+                image_name = self._get_compute_image_name(compute)
+                self.logger.info(f"[_generate_compute_manifests] Extracted image_name: '{image_name}' for compute agent '{compute.name}'")
+                if not image_name:
+                    raise ValueError(f"Compute agent '{compute.name}' docker_image is empty")
+            except (ValueError, AttributeError, KeyError) as e:
+                error_msg = (
+                    f"Failed to get docker_image for compute agent '{compute.name}': {e}. "
+                    f"Config: {compute.config if compute.config else 'None'}"
+                )
+                self.logger.error(f"[_generate_compute_manifests] {error_msg}")
+                raise ValueError(error_msg) from e
             
             # Similar structure to sources but for compute agents
             deployment = {
@@ -1849,7 +1905,7 @@ monitor_port: 8222
                     "spec": {
                         "containers": [{
                             "name": "workflow-orchestrator",
-                            "image": f"droq-{self.workflow_config.name}-orchestrator:latest",
+                            "image": self._get_orchestrator_image_name(),
                             "imagePullPolicy": "Never",
                             "command": ["python", "-m", "sdk.orchestrator"],
                             "ports": [{"containerPort": 8000}],
@@ -2719,51 +2775,59 @@ monitor_port: 8222
         
         return manifests
     
-    def _get_compute_image_name(self, compute: AgentConfig) -> str:
-        """Get the Docker image name for a compute agent based on its operation.
+    def _get_docker_image_from_config(self, config: Dict[str, Any]) -> Optional[str]:
+        """Extract docker_image from config dict.
         
-        Maps compute agent operations to their corresponding Docker images:
-        - sum -> droq-sum:latest
-        - multiply/mul -> droq-mul:latest
-        - divide/div -> droq-div:latest
-        - modulo/mod -> droq-mod:latest
-        - If no operation or unknown operation, defaults to droq-{agent_name}:latest
+        Args:
+            config: Config dictionary
+            
+        Returns:
+            Docker image name string or None if not found
+        """
+        if not config or not isinstance(config, dict):
+            return None
+        docker_image = config.get('docker_image', '')
+        if docker_image and isinstance(docker_image, str) and docker_image.strip():
+            return docker_image.strip()
+        return None
+    
+    def _get_compute_image_name(self, compute: AgentConfig) -> str:
+        """Get the Docker image name for a compute agent from config.docker_image.
+        
+        Returns the docker_image value directly from config without any transformation.
+        NO FALLBACKS, NO DEFAULTS - must exist in config.
         
         Args:
             compute: Compute agent configuration
             
         Returns:
-            Docker image name (e.g., "droq-sum:latest")
+            Docker image name as specified in config.docker_image (e.g., "droq-sum:latest")
+            
+        Raises:
+            ValueError: If config is missing or docker_image is not found/empty
         """
-        if not compute.operation:
-            # No operation specified, use agent name
-            sanitized_name = self._sanitize_name(compute.name)
-            return f"droq-{sanitized_name}:latest"
+        docker_image = self._get_docker_image_from_config(compute.config)
+        if not docker_image:
+            raise ValueError(
+                f"Compute agent '{compute.name}' missing or empty docker_image in config. "
+                f"Config: {compute.config if compute.config else 'None'}"
+            )
         
-        # Map operation to image name
-        operation = compute.operation.lower()
-        operation_map = {
-            "sum": "droq-sum:latest",
-            "add": "droq-sum:latest",
-            "multiply": "droq-mul:latest",
-            "mul": "droq-mul:latest",
-            "divide": "droq-div:latest",
-            "div": "droq-div:latest",
-            "modulo": "droq-mod:latest",
-            "mod": "droq-mod:latest",
-            "average": "droq-sum:latest",  # Average might use sum image
-            "avg": "droq-sum:latest",
-            "max": "droq-sum:latest",  # Max/min might use sum image
-            "min": "droq-sum:latest",
-        }
+        # Return the image name as-is from config (no transformation, no fallback)
+        return docker_image
+    
+    def _get_orchestrator_image_name(self) -> str:
+        """Get the Docker image name for the workflow orchestrator.
         
-        image_name = operation_map.get(operation)
-        if image_name:
-            return image_name
+        Returns:
+            Docker image name (e.g., "droq-flow-2-orchestrator:latest")
+        """
+        if not self.workflow_config:
+            raise ValueError("Workflow not loaded. Call load_workflow() first.")
         
-        # Unknown operation, use agent name
-        sanitized_name = self._sanitize_name(compute.name)
-        return f"droq-{sanitized_name}:latest"
+        # Use workflow name directly from config (no sanitization needed for Docker)
+        # Docker allows hyphens, which are common in workflow names
+        return f"droq-{self.workflow_config.name}-orchestrator:latest"
     
     def _build_compute_agent_manifests(self) -> List[Dict[str, Any]]:
         """Build compute agent manifests"""
@@ -2775,8 +2839,20 @@ monitor_port: 8222
         
         for i, compute in enumerate(computes, 1):
             sanitized_name = self._sanitize_name(compute.name)
-            # Get image name based on operation (e.g., sum -> droq-sum:latest)
-            image_name = self._get_compute_image_name(compute)
+            # Get image name directly from config.docker_image (no fallbacks, no defaults)
+            self.logger.debug(f"[_build_compute_agent_manifests] Processing compute: name={compute.name}, config={compute.config}")
+            try:
+                image_name = self._get_compute_image_name(compute)
+                self.logger.info(f"[_build_compute_agent_manifests] Extracted image_name: '{image_name}' for compute agent '{compute.name}'")
+                if not image_name:
+                    raise ValueError(f"Compute agent '{compute.name}' docker_image is empty")
+            except (ValueError, AttributeError, KeyError) as e:
+                error_msg = (
+                    f"Failed to get docker_image for compute agent '{compute.name}': {e}. "
+                    f"Config: {compute.config if compute.config else 'None'}"
+                )
+                self.logger.error(f"[_build_compute_agent_manifests] {error_msg}")
+                raise ValueError(error_msg) from e
             
             deployment = {
                 "apiVersion": "apps/v1",
@@ -3077,7 +3153,7 @@ monitor_port: 8222
                     "spec": {
                         "containers": [{
                             "name": "workflow-orchestrator",
-                            "image": f"droq-{self.workflow_config.name}-orchestrator:latest",
+                            "image": self._get_orchestrator_image_name(),
                             "imagePullPolicy": "Never",
                             "command": ["python", "-m", "sdk.orchestrator"],
                             "ports": [{"containerPort": 8000}],
@@ -3212,16 +3288,16 @@ fi
         
         computes = [a for a in self.workflow_config.agents if a.type == 'compute']
         for compute in computes:
-            sanitized_name = self._sanitize_name(compute.name)
+            image_name = self._get_compute_image_name(compute)
             source_path = compute.source_code.get('path', '') if compute.source_code else ''
             dockerfile = compute.source_code.get('docker', {}).get('dockerfile', '') if compute.source_code else ''
             if dockerfile:
                 script += f"""
-if docker image inspect droq-{sanitized_name}:latest >/dev/null 2>&1; then
-    echo "✓ droq-{sanitized_name}:latest already exists, skipping build"
+if docker image inspect {image_name} >/dev/null 2>&1; then
+    echo "✓ {image_name} already exists, skipping build"
 else
 echo "🧮 Building {compute.name} agent image..."
-    docker build --no-cache -t droq-{sanitized_name}:latest -f {dockerfile} {source_path or '.'}
+    docker build --no-cache -t {image_name} -f {dockerfile} {source_path or '.'}
 fi
 """
         
@@ -3248,11 +3324,11 @@ echo "⚙️ Building operators image..."
     docker build --no-cache -t droq-operators:latest -f sdk/operators/Dockerfile sdk/operators
 fi
 
-if docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
-    echo "✓ droq-{self.workflow_config.name}-orchestrator:latest already exists, skipping build"
+if docker image inspect {self._get_orchestrator_image_name()} >/dev/null 2>&1; then
+    echo "✓ {self._get_orchestrator_image_name()} already exists, skipping build"
 else
 echo "🎯 Building workflow orchestrator image..."
-    docker build --no-cache -t droq-{self.workflow_config.name}-orchestrator:latest -f docker/Dockerfile.workflow-orchestrator .
+    docker build --no-cache -t {self._get_orchestrator_image_name()} -f docker/Dockerfile.workflow-orchestrator .
 fi
 
 echo "✅ All Docker images built successfully!"
@@ -3262,12 +3338,54 @@ echo "✅ All Docker images built successfully!"
     
     def _build_deploy_script_content(self) -> str:
         """Build deploy script content"""
+        orchestrator_image = self._get_orchestrator_image_name()
         script = f"""#!/bin/bash
 # Deploy script for {self.workflow_config.name} workflow
 
 echo "🚀 Deploying {self.workflow_config.name} Workflow to Kubernetes..."
 
+# Ensure required images exist before deploying
+echo "🔍 Checking required Docker images..."
+
+# Check and wait for orchestrator image
+if ! docker image inspect {orchestrator_image} >/dev/null 2>&1; then
+    echo "⚠️  Orchestrator image {orchestrator_image} not found. Building it now..."
+    # Try to find and run build script
+    SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" &> /dev/null && pwd)"
+    if [ -f "$SCRIPT_DIR/build.sh" ]; then
+        echo "📦 Running build script to create missing images..."
+        bash "$SCRIPT_DIR/build.sh"
+    else
+        echo "❌ Build script not found at $SCRIPT_DIR/build.sh"
+        echo "   Please run build.sh first or ensure images are built manually"
+        exit 1
+    fi
+    
+    # Wait for orchestrator image to be available (with timeout)
+    echo "⏳ Waiting for orchestrator image to be built..."
+    MAX_WAIT=300  # 5 minutes
+    ELAPSED=0
+    while ! docker image inspect {orchestrator_image} >/dev/null 2>&1; do
+        if [ $ELAPSED -ge $MAX_WAIT ]; then
+            echo "❌ Timeout waiting for orchestrator image {orchestrator_image}"
+            exit 1
+        fi
+        sleep 2
+        ELAPSED=$((ELAPSED + 2))
+        echo "   Still waiting... ($ELAPSED/$MAX_WAIT seconds)"
+    done
+    echo "✅ Orchestrator image {orchestrator_image} is now available"
+fi
+
+# Check common agent images
+for img in droq-source:latest droq-sink:latest droq-operators:latest; do
+    if ! docker image inspect "$img" >/dev/null 2>&1; then
+        echo "⚠️  Image $img not found. Please ensure all images are built before deploying."
+    fi
+done
+
 # Apply manifests
+echo "📋 Applying Kubernetes manifests..."
 kubectl apply -f k8s/namespace.yaml
 kubectl apply -f k8s/infrastructure.yaml
 kubectl apply -f k8s/source-agents.yaml
@@ -3463,13 +3581,13 @@ fi
         
         computes = [a for a in self.workflow_config.agents if a.type == 'compute']
         for compute in computes:
-            sanitized_name = self._sanitize_name(compute.name)
+            image_name = self._get_compute_image_name(compute)
             build_script += f"""
-if docker image inspect droq-{sanitized_name}:latest >/dev/null 2>&1; then
-    echo "✓ droq-{sanitized_name}:latest already exists, skipping build"
+if docker image inspect {image_name} >/dev/null 2>&1; then
+    echo "✓ {image_name} already exists, skipping build"
 else
 echo "🧮 Building {compute.name} agent image..."
-    docker build --no-cache -t droq-{sanitized_name}:latest -f {compute.source_code['docker']['dockerfile']} .
+    docker build --no-cache -t {image_name} -f {compute.source_code['docker']['dockerfile']} .
 fi
 """
         
@@ -3493,11 +3611,11 @@ echo "⚙️ Building operators image..."
     docker build --no-cache -t droq-operators:latest -f sdk/operators/Dockerfile .
 fi
 
-if docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
-    echo "✓ droq-{self.workflow_config.name}-orchestrator:latest already exists, skipping build"
+if docker image inspect {self._get_orchestrator_image_name()} >/dev/null 2>&1; then
+    echo "✓ {self._get_orchestrator_image_name()} already exists, skipping build"
 else
 echo "🎯 Building workflow orchestrator image..."
-    docker build --no-cache -t droq-{self.workflow_config.name}-orchestrator:latest -f docker/Dockerfile.workflow-orchestrator .
+    docker build --no-cache -t {self._get_orchestrator_image_name()} -f docker/Dockerfile.workflow-orchestrator .
 fi
 
 echo "✅ All Docker images built successfully!"
@@ -3664,7 +3782,8 @@ kubectl logs -n $NAMESPACE deployment/droq-{sanitized_name} --tail=5 2>/dev/null
         try:
             for a in self.workflow_config.agents:
                 if a.type == 'compute':
-                    compute_images.append(f"droq-{self._sanitize_name(a.name)}:latest")
+                    image_name = self._get_compute_image_name(a)
+                    compute_images.append(image_name)
         except Exception:
             compute_images = []
         compute_kind_load_snippet = "".join([f"            kind load docker-image {img} --name \"$CL\" || true\n" for img in compute_images])
@@ -3722,8 +3841,8 @@ case "$1" in
         
         echo "🐳 Ensuring orchestrator image exists locally..."
         # Check if orchestrator image already exists
-        if docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
-          echo "✓ Orchestrator image droq-{self.workflow_config.name}-orchestrator:latest already exists, skipping build"
+        if docker image inspect {self._get_orchestrator_image_name()} >/dev/null 2>&1; then
+          echo "✓ Orchestrator image {self._get_orchestrator_image_name()} already exists, skipping build"
         else
           # Build orchestrator image with the expected tag from the repo root
           # scripts dir => artifacts/<wf>/scripts; go three levels up to repo root
@@ -3732,10 +3851,10 @@ case "$1" in
           echo "📁 Orchestrator build context: $REPO_ROOT"
           # Use buildx --load to ensure the image is available to the node runtime
           docker buildx create --use >/dev/null 2>&1 || true
-          docker buildx build --load -t droq-{self.workflow_config.name}-orchestrator:latest -f "$REPO_ROOT/docker/Dockerfile.workflow-orchestrator" "$REPO_ROOT"
+          docker buildx build --load -t {self._get_orchestrator_image_name()} -f "$REPO_ROOT/docker/Dockerfile.workflow-orchestrator" "$REPO_ROOT"
           # Verify image exists locally; fail fast if not
-          if ! docker image inspect droq-{self.workflow_config.name}-orchestrator:latest >/dev/null 2>&1; then
-            echo "❌ Orchestrator image droq-{self.workflow_config.name}-orchestrator:latest not found locally after build" >&2
+          if ! docker image inspect {self._get_orchestrator_image_name()} >/dev/null 2>&1; then
+            echo "❌ Orchestrator image {self._get_orchestrator_image_name()} not found locally after build" >&2
             exit 1
           fi
         fi
@@ -3744,7 +3863,7 @@ case "$1" in
           echo "🐳 Detected kind. Loading orchestrator image into kind clusters..."
           for CL in $(kind get clusters 2>/dev/null); do
             echo "➡️  Loading image into kind cluster: $CL"
-            kind load docker-image droq-{self.workflow_config.name}-orchestrator:latest --name "$CL" || true
+            kind load docker-image {self._get_orchestrator_image_name()} --name "$CL" || true
           done
         fi
 

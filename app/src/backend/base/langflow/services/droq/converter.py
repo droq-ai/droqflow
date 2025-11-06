@@ -498,7 +498,9 @@ class LangflowToDroqConverter:
                             continue
                 
                 node_name = self._sanitize_node_name(display_name or node_id)
-                template = node_data.get("template", {})
+                # Template is inside node_data.node, not node_data directly
+                comp = node_data.get("node", {})
+                template = comp.get("template", {}) if isinstance(comp, dict) else {}
                 if not isinstance(template, dict):
                     template = {}
                 
@@ -507,6 +509,27 @@ class LangflowToDroqConverter:
                 
                 # Extract configuration
                 config = self._extract_config(template)
+                # Debug: log config for compute nodes to verify extraction
+                if droq_type == "compute":
+                    logger.info(f"[CONVERTER] Extracted config for compute node '{node_name}': {config}")
+                    # Force config to have docker_image, description, input_count if they exist in template
+                    if "docker_image" in template:
+                        docker_field = template.get("docker_image")
+                        if isinstance(docker_field, dict) and docker_field.get("value"):
+                            config["docker_image"] = docker_field.get("value")
+                            logger.info(f"[CONVERTER] Force-extracted docker_image: {config['docker_image']}")
+                    if "description" in template:
+                        desc_field = template.get("description")
+                        if isinstance(desc_field, dict) and desc_field.get("value"):
+                            desc_val = desc_field.get("value", "").strip()
+                            if desc_val:
+                                config["description"] = desc_val
+                                logger.info(f"[CONVERTER] Force-extracted description: {config['description']}")
+                    if "input_count" in template:
+                        input_count_field = template.get("input_count")
+                        if isinstance(input_count_field, dict) and input_count_field.get("value"):
+                            config["input_count"] = str(input_count_field.get("value"))
+                            logger.info(f"[CONVERTER] Force-extracted input_count: {config['input_count']}")
                 
                 # Get streams for this node
                 node_streams = stream_graph.get(node_id, {"inputs": [], "outputs": []})
@@ -542,12 +565,52 @@ class LangflowToDroqConverter:
         node_id: str,
     ) -> Optional[Dict[str, Any]]:
         """Build a Droq node from Langflow node data."""
+        # Ensure config is a dict (not None)
+        if not isinstance(config, dict):
+            config = {}
+        
         base_node = {
             "name": node_name,
             "type": node_type,
             "did": did,
             "config": config,
         }
+        
+        # For compute nodes, ALWAYS extract docker_image, description, input_count directly from template
+        if node_type == "compute":
+            # Ensure config dict exists
+            if not isinstance(base_node.get("config"), dict):
+                base_node["config"] = {}
+            
+            # Extract docker_image - check template directly
+            if "docker_image" in template:
+                docker_field = template["docker_image"]
+                if isinstance(docker_field, dict) and "value" in docker_field:
+                    docker_value = docker_field["value"]
+                    if docker_value:
+                        base_node["config"]["docker_image"] = docker_value
+                        logger.info(f"[_build_droq_node] ✅ Set docker_image: {docker_value}")
+                elif isinstance(docker_field, str) and docker_field:
+                    base_node["config"]["docker_image"] = docker_field
+                    logger.info(f"[_build_droq_node] ✅ Set docker_image (string): {docker_field}")
+            
+            # Extract description
+            if "description" in template:
+                desc_field = template["description"]
+                if isinstance(desc_field, dict) and "value" in desc_field:
+                    desc_val = desc_field["value"]
+                    if isinstance(desc_val, str) and desc_val.strip():
+                        base_node["config"]["description"] = desc_val.strip()
+            
+            # Extract input_count
+            if "input_count" in template:
+                input_count_field = template["input_count"]
+                if isinstance(input_count_field, dict) and "value" in input_count_field:
+                    input_count_val = input_count_field["value"]
+                    if input_count_val:
+                        base_node["config"]["input_count"] = str(input_count_val)
+            
+            logger.info(f"[_build_droq_node] Final config for '{node_name}': {base_node['config']}")
         
         # Add type-specific fields
         if node_type == "stream-source":
@@ -703,9 +766,28 @@ class LangflowToDroqConverter:
         # Generate dependencies after inputs/outputs are set so we can reference streams
         base_node["dependencies"] = self._generate_node_dependencies(node_type, config, base_node)
 
-        # Drop empty config to reduce noise
-        if isinstance(base_node.get("config"), dict) and not base_node["config"]:
-            base_node.pop("config", None)
+        # For compute nodes, NEVER remove config if it has docker_image, description, or input_count
+        config_dict = base_node.get("config")
+        if base_node.get("type") == "compute":
+            if isinstance(config_dict, dict):
+                has_docker_image = "docker_image" in config_dict
+                has_description = "description" in config_dict and config_dict.get("description")
+                has_input_count = "input_count" in config_dict and config_dict.get("input_count")
+                has_parameters = "parameters" in config_dict and config_dict.get("parameters")
+                logger.info(f"[CONVERTER] Compute node '{base_node.get('name')}' config check: {config_dict}")
+                logger.info(f"[CONVERTER] has_docker_image={has_docker_image}, has_description={has_description}, has_input_count={has_input_count}")
+                # NEVER remove config for compute nodes if it has any meaningful fields
+                if not has_docker_image and not has_description and not has_input_count and not has_parameters:
+                    logger.warning(f"[CONVERTER] Config is empty for compute node '{base_node.get('name')}', but keeping it anyway")
+                    # Keep empty config for compute nodes to preserve structure
+                else:
+                    logger.info(f"[CONVERTER] ✅ Keeping config for compute node '{base_node.get('name')}': {config_dict}")
+            else:
+                logger.error(f"[CONVERTER] ❌ Config is not a dict for compute node '{base_node.get('name')}': {config_dict}")
+        else:
+            # For non-compute nodes, remove empty config
+            if isinstance(config_dict, dict) and not config_dict:
+                base_node.pop("config", None)
         return base_node
     
     def _extract_config(self, template: Dict[str, Any]) -> Dict[str, Any]:
@@ -731,14 +813,25 @@ class LangflowToDroqConverter:
             # Preserve non-empty descriptions to match templates/flow.yml
             desc_field = template.get("description")
             if isinstance(desc_field, dict):
-                desc_val = safe_get_value(desc_field, "")
+                # Extract value from template field structure: {"value": "Droq compute component", ...}
+                desc_val = desc_field.get("value", "")
                 if isinstance(desc_val, str) and desc_val.strip():
                     config["description"] = desc_val
+                    logger.debug(f"[_extract_config] Extracted description: {desc_val}")
         
         if "docker_image" in template:
             docker_field = template.get("docker_image")
             if isinstance(docker_field, dict):
-                config["docker_image"] = safe_get_value(docker_field, "")
+                # Extract value from template field structure: {"value": "droq/agent-sum:v1", ...}
+                docker_image_value = docker_field.get("value", "")
+                # Always add docker_image if value exists (even if empty string)
+                if docker_image_value is not None:
+                    config["docker_image"] = docker_image_value
+                    logger.info(f"[_extract_config] Extracted docker_image: '{docker_image_value}'")
+            elif docker_field and isinstance(docker_field, str):
+                # Handle case where docker_image is already a string
+                config["docker_image"] = docker_field
+                logger.info(f"[_extract_config] Extracted docker_image (string): '{docker_field}'")
         
         if "parameters" in template:
             params_field = template.get("parameters")
@@ -819,10 +912,18 @@ class LangflowToDroqConverter:
                 config["sql_query"] = safe_get_value(sql_field, "")
         
         # Compute-specific
+        if "operation" in template:
+            operation_field = template.get("operation")
+            if isinstance(operation_field, dict):
+                config["operation"] = safe_get_value(operation_field, None)
+        
         if "input_count" in template:
             input_count_field = template.get("input_count")
             if isinstance(input_count_field, dict):
-                config["input_count"] = str(safe_get_value(input_count_field, "1"))
+                # Extract value from template field structure: {"value": "2", ...}
+                input_count_value = input_count_field.get("value", "1")
+                config["input_count"] = str(input_count_value)
+                logger.debug(f"[_extract_config] Extracted input_count: {input_count_value}")
         
         return config
     
@@ -907,16 +1008,19 @@ class LangflowToDroqConverter:
         ]
     
     def _infer_operation(self, node_name: str, config: Dict[str, Any]) -> Optional[str]:
-        """Infer operation from node name or config."""
-        node_name_lower = node_name.lower()
-        if "sum" in node_name_lower:
-            return "sum"
-        elif "mul" in node_name_lower or "multiply" in node_name_lower:
-            return "multiply"
-        elif "div" in node_name_lower or "divide" in node_name_lower:
-            return "divide"
-        elif "mod" in node_name_lower or "modulo" in node_name_lower:
-            return "modulo"
+        """Infer operation from docker_image field in config."""
+        # Extract operation from docker_image field (e.g., "droq/agent-sum:v1" -> "sum")
+        docker_image = config.get("docker_image", "")
+        logger.debug(f"[_infer_operation] node_name={node_name}, docker_image={docker_image}, config_keys={list(config.keys())}")
+        if docker_image and isinstance(docker_image, str):
+            # Extract word after "agent-" in the image name
+            match = re.search(r'agent-(\w+)', docker_image.lower())
+            if match:
+                operation = match.group(1)
+                logger.debug(f"[_infer_operation] Extracted operation '{operation}' from docker_image '{docker_image}'")
+                return operation
+        
+        logger.debug(f"[_infer_operation] Could not infer operation from docker_image='{docker_image}' for node '{node_name}'")
         return None
     
     def _sanitize_node_name(self, name: str) -> str:
