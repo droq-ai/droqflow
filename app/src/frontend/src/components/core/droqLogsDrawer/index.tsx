@@ -16,6 +16,71 @@ import { useSidebar } from "@/components/ui/sidebar";
 
 type DrawerType = "deployment" | "runtime" | null;
 
+const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: DrawerType) => void;}> = (
+  {
+    openDrawer,
+    setOpenDrawer,
+  }
+) => {
+  const disableDeplymentButton = useMemo(() => {
+      if (openDrawer === "deployment") {
+          return true;
+      }
+      return false;
+  }, [openDrawer]);
+
+  const disableRuntimeButton = useMemo(() => {
+      if (openDrawer === "runtime") {
+          return true;
+      }
+      return false;
+  }, [openDrawer]);
+  
+  const disabledClassName = "flex items-center justify-start !gap-1.5 text-left cursor-not-allowed opacity-50 text-muted-foreground bg-background hover:bg-slate-400";
+  const enabledClassName = "flex items-center justify-start !gap-1.5 text-left";
+
+  const openDrawerHandler = (drawer: DrawerType) => {
+    if(openDrawer !== drawer){
+      setOpenDrawer(drawer);
+    }
+  }
+
+  return (
+      <div className='flex flex-row gap-2 mx-6'>
+          <Button
+              variant='primary'
+              size='sm'
+              className={
+                  disableDeplymentButton ? disabledClassName : enabledClassName
+              }
+              onClick={() => openDrawerHandler("deployment")}
+              disabled={disableDeplymentButton}
+          >
+              <ForwardedIconComponent
+                  name='Terminal'
+                  className='text-primary'
+              />
+              <span className='text-mmd font-normal'>Deployment</span>
+          </Button>
+          <Button
+              disabled={disableRuntimeButton}
+              variant='primary'
+              size='sm'
+              className={
+                  disableRuntimeButton ? disabledClassName : enabledClassName
+              }
+              onClick={() => openDrawerHandler("runtime")}
+          >
+              <ForwardedIconComponent
+                  name='Terminal'
+                  className='text-primary'
+              />
+              <span className='text-mmd font-normal'>Runtime</span>
+          </Button>
+      </div>
+  );
+}
+
 export default function DroqLogsDrawer() {
   const currentFlowId = useFlowsManagerStore((state) => state.currentFlowId);
   const currentFlow = useFlowsManagerStore((state) => state.currentFlow);
@@ -242,17 +307,12 @@ export default function DroqLogsDrawer() {
                 {(workflowStatus?.state === "BUILDING" || workflowStatus?.state === "DEPLOYING") && (
                   <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
                 )}
+                <DrawerTabs
+                  openDrawer={openDrawer}
+                  setOpenDrawer={setOpenDrawer}
+                />
               </div>
               <div className="flex items-center gap-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="flex items-center justify-start !gap-1.5 text-left"
-                  onClick={() => setOpenDrawer("runtime")}
-                >
-                  <ForwardedIconComponent name="Terminal" className="text-primary" />
-                  <span className="text-mmd font-normal">Runtime</span>
-                </Button>
                 <button
                   onClick={() => handleExpand("deployment")}
                   className="flex items-center justify-center w-6 h-6 rounded-md hover:bg-accent transition-colors"
@@ -367,17 +427,12 @@ export default function DroqLogsDrawer() {
                 {isFetchingRuntimeLogs && (
                   <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
                 )}
+              <DrawerTabs
+                openDrawer={openDrawer}
+                setOpenDrawer={setOpenDrawer}
+              />
               </div>
               <div className="flex items-center gap-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="flex items-center justify-start !gap-1.5 text-left"
-                  onClick={() => setOpenDrawer("deployment")}
-                >
-                  <ForwardedIconComponent name="Terminal" className="text-primary" />
-                  <span className="text-mmd font-normal">Deployment</span>
-                </Button>
                 <button
                   onClick={() => handleExpand("runtime")}
                   className="flex items-center justify-center w-6 h-6 rounded-md hover:bg-accent transition-colors"
