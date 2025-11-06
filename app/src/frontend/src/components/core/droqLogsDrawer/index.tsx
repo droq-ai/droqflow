@@ -84,6 +84,17 @@ export default function DroqLogsDrawer() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalType, setModalType] = useState<DrawerType>(null);
   const { open: sidebarOpen, state: sidebarState } = useSidebar();
+  const [previousDrawer, setPreviousDrawer] = useState<DrawerType>(null);
+  const [shouldAnimate, setShouldAnimate] = useState(false);
+
+  useEffect(() => {
+    if ((previousDrawer === null && openDrawer !== null) || (previousDrawer !== null && openDrawer === null)) {
+      setShouldAnimate(true);
+    } else {
+      setShouldAnimate(false);
+    }
+    setPreviousDrawer(openDrawer);
+  }, [openDrawer, previousDrawer]);
 
   const { data: deploymentData } = useGetDroqDeploymentByWorkflow(currentFlowId);
 
@@ -284,8 +295,10 @@ export default function DroqLogsDrawer() {
 
       {/* Deployment Drawer */}
       {openDrawer === "deployment" && (
-        <div 
-          className={`fixed bottom-0 right-0 z-[100] bg-background border-t border-border shadow-lg animate-in slide-in-from-bottom duration-300 ${
+        <div
+          className={`fixed bottom-0 right-0 z-[100] bg-background border-t border-border shadow-lg ${
+            shouldAnimate ? "animate-in slide-in-from-bottom duration-300" : ""
+          } ${
             sidebarOpen && sidebarState === "expanded" ? "left-[17.5rem]" : "left-0"
           }`}
           style={{
@@ -296,15 +309,15 @@ export default function DroqLogsDrawer() {
             {/* Header */}
             <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-muted/50">
               <div className="flex items-center gap-2">
-                <ForwardedIconComponent name="Terminal" className="h-4 w-4" />
-                <h3 className="font-semibold text-sm">Deployment Logs</h3>
-                {(workflowStatus?.state === "BUILDING" || workflowStatus?.state === "DEPLOYING") && (
-                  <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
-                )}
+                {/* <ForwardedIconComponent name="Terminal" className="h-4 w-4" />
+                <h3 className="font-semibold text-sm">Deployment Logs</h3> */}
                 <DrawerTabs
                   openDrawer={openDrawer}
                   setOpenDrawer={setOpenDrawer}
                 />
+                {(workflowStatus?.state === "BUILDING" || workflowStatus?.state === "DEPLOYING") && (
+                  <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -404,8 +417,10 @@ export default function DroqLogsDrawer() {
 
       {/* Runtime Drawer */}
       {openDrawer === "runtime" && (
-        <div 
-          className={`fixed bottom-0 right-0 z-[100] bg-background border-t border-border shadow-lg animate-in slide-in-from-bottom duration-300 ${
+        <div
+          className={`fixed bottom-0 right-0 z-[100] bg-background border-t border-border shadow-lg ${
+            shouldAnimate ? "animate-in slide-in-from-bottom duration-300" : ""
+          } ${
             sidebarOpen && sidebarState === "expanded" ? "left-[17.5rem]" : "left-0"
           }`}
           style={{
@@ -416,15 +431,15 @@ export default function DroqLogsDrawer() {
             {/* Header */}
             <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-muted/50">
               <div className="flex items-center gap-2">
-                <ForwardedIconComponent name="Terminal" className="h-4 w-4" />
-                <h3 className="font-semibold text-sm">Runtime Logs</h3>
-                {isFetchingRuntimeLogs && (
-                  <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
-                )}
+                {/* <ForwardedIconComponent name="Terminal" className="h-4 w-4" />
+                <h3 className="font-semibold text-sm">Runtime Logs</h3> */}
               <DrawerTabs
                 openDrawer={openDrawer}
                 setOpenDrawer={setOpenDrawer}
               />
+              {isFetchingRuntimeLogs && (
+                <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
+              )}
               </div>
               <div className="flex items-center gap-2">
                 <button
