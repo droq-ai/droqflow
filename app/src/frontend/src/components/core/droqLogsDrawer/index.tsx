@@ -40,7 +40,7 @@ const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: Dra
   }
 
   return (
-      <div className='flex flex-row gap-2 mx-6'>
+      <div className='flex flex-row gap-2 mr-6'>
           <Button
               variant='primary'
               size='sm'
