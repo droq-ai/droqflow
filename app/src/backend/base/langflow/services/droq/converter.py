@@ -509,27 +509,22 @@ class LangflowToDroqConverter:
                 
                 # Extract configuration
                 config = self._extract_config(template)
-                # Debug: log config for compute nodes to verify extraction
                 if droq_type == "compute":
-                    logger.info(f"[CONVERTER] Extracted config for compute node '{node_name}': {config}")
                     # Force config to have docker_image, description, input_count if they exist in template
                     if "docker_image" in template:
                         docker_field = template.get("docker_image")
                         if isinstance(docker_field, dict) and docker_field.get("value"):
                             config["docker_image"] = docker_field.get("value")
-                            logger.info(f"[CONVERTER] Force-extracted docker_image: {config['docker_image']}")
                     if "description" in template:
                         desc_field = template.get("description")
                         if isinstance(desc_field, dict) and desc_field.get("value"):
                             desc_val = desc_field.get("value", "").strip()
                             if desc_val:
                                 config["description"] = desc_val
-                                logger.info(f"[CONVERTER] Force-extracted description: {config['description']}")
                     if "input_count" in template:
                         input_count_field = template.get("input_count")
                         if isinstance(input_count_field, dict) and input_count_field.get("value"):
                             config["input_count"] = str(input_count_field.get("value"))
-                            logger.info(f"[CONVERTER] Force-extracted input_count: {config['input_count']}")
                 
                 # Get streams for this node
                 node_streams = stream_graph.get(node_id, {"inputs": [], "outputs": []})
@@ -589,10 +584,8 @@ class LangflowToDroqConverter:
                     docker_value = docker_field["value"]
                     if docker_value:
                         base_node["config"]["docker_image"] = docker_value
-                        logger.info(f"[_build_droq_node] ✅ Set docker_image: {docker_value}")
                 elif isinstance(docker_field, str) and docker_field:
                     base_node["config"]["docker_image"] = docker_field
-                    logger.info(f"[_build_droq_node] ✅ Set docker_image (string): {docker_field}")
             
             # Extract description
             if "description" in template:

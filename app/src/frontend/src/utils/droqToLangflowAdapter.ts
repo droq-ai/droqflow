@@ -346,7 +346,6 @@ Add each parameter value using the + button. Use global variables for sensitive 
           combobox: true, // Enable search/combobox functionality
           options: [
             'droq-sum:latest',
-            'droq-mul:latest',
             'droq-divide:latest',
             'droq-modulo:latest',
             'droq-multiply:latest',
@@ -1434,7 +1433,6 @@ Add each parameter value using the + button. Use global variables for sensitive 
           combobox: true, // Enable search/combobox functionality
           options: [
             'droq-sum:latest',
-            'droq-mul:latest',
             'droq-divide:latest',
             'droq-modulo:latest',
             'droq-multiply:latest',

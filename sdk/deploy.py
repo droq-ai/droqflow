@@ -147,6 +147,49 @@ class DroqWorkflowDeployer:
         except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
             return False
     
+    def _wait_for_namespace_dapr_label(self, namespace_name: str, max_wait: int = 30) -> None:
+        """Wait for namespace Dapr label to be propagated and sidecar injector to be ready.
+        
+        This ensures that when pods are created, the Dapr mutating webhook can see
+        the namespace label and inject the sidecar.
+        
+        Args:
+            namespace_name: Name of the namespace to check
+            max_wait: Maximum seconds to wait (default: 30)
+        """
+        import time
+        
+        logger.info(f"[Deploy] Waiting for namespace '{namespace_name}' Dapr label propagation...")
+        
+        # Wait for namespace to be Active
+        for i in range(max_wait):
+            try:
+                ns = self.core_v1.read_namespace(name=namespace_name)
+                if ns.status.phase == "Active":
+                    break
+            except ApiException:
+                pass
+            if i < max_wait - 1:
+                time.sleep(1)
+        
+        # Verify namespace has dapr.io/enabled label
+        for i in range(max_wait):
+            try:
+                ns = self.core_v1.read_namespace(name=namespace_name)
+                labels = ns.metadata.labels or {}
+                if labels.get("dapr.io/enabled") == "true":
+                    logger.info(f"[Deploy] ✅ Namespace '{namespace_name}' has dapr.io/enabled label")
+                    # Small additional wait to ensure webhook cache is updated
+                    time.sleep(2)
+                    return
+            except ApiException as e:
+                logger.warning(f"[Deploy] Error checking namespace label: {e}")
+            
+            if i < max_wait - 1:
+                time.sleep(1)
+        
+        logger.warning(f"[Deploy] ⚠️ Namespace '{namespace_name}' dapr.io/enabled label not found after {max_wait}s, continuing anyway")
+    
     def _build_orchestrator_image(self, workflow_name: str) -> bool:
         """Build orchestrator image if it doesn't exist.
         
@@ -390,6 +433,10 @@ class DroqWorkflowDeployer:
                         try:
                             if kind == 'Namespace':
                                 self.core_v1.create_namespace(body=manifest)
+                                # Wait for namespace label propagation to ensure Dapr sidecar injection works
+                                namespace_name = metadata.get('name')
+                                if namespace_name:
+                                    self._wait_for_namespace_dapr_label(namespace_name)
                             elif kind == 'ConfigMap':
                                 self.core_v1.create_namespaced_config_map(namespace, body=manifest)
                             elif kind == 'Service':
