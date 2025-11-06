@@ -244,6 +244,15 @@ export default function DroqLogsDrawer() {
                 )}
               </div>
               <div className="flex items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="flex items-center justify-start !gap-1.5 text-left"
+                  onClick={() => setOpenDrawer("runtime")}
+                >
+                  <ForwardedIconComponent name="Terminal" className="text-primary" />
+                  <span className="text-mmd font-normal">Runtime</span>
+                </Button>
                 <button
                   onClick={() => handleExpand("deployment")}
                   className="flex items-center justify-center w-6 h-6 rounded-md hover:bg-accent transition-colors"
@@ -360,6 +369,15 @@ export default function DroqLogsDrawer() {
                 )}
               </div>
               <div className="flex items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="flex items-center justify-start !gap-1.5 text-left"
+                  onClick={() => setOpenDrawer("deployment")}
+                >
+                  <ForwardedIconComponent name="Terminal" className="text-primary" />
+                  <span className="text-mmd font-normal">Deployment</span>
+                </Button>
                 <button
                   onClick={() => handleExpand("runtime")}
                   className="flex items-center justify-center w-6 h-6 rounded-md hover:bg-accent transition-colors"
