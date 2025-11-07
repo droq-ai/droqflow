@@ -16,8 +16,8 @@ import { useSidebar } from "@/components/ui/sidebar";
 
 type DrawerType = "deployment" | "runtime" | null;
 
-const enabledClassName = "flex items-center justify-start !gap-1.5 text-left";
-const activeClassName = "flex items-center justify-start !gap-1.5 text-left border-1 border-green-500 bg-green-50 dark:bg-green-950/20 shadow-md transition-all duration-200";
+const enabledClassName = "flex items-center justify-start !gap-1.5 text-left h-7 px-2";
+const activeClassName = "flex items-center justify-start !gap-1.5 text-left border border-green-500 bg-green-50 dark:bg-green-950/100 shadow-md transition-all duration-200 h-[26px] px-2 box-border";
 const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: DrawerType) => void}> = (
   {
     openDrawer,
@@ -43,7 +43,6 @@ const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: Dra
       <div className='flex flex-row gap-2 mr-6'>
           <Button
               variant='primary'
-              size='sm'
               className={
                   isDeploymentActive ? activeClassName : enabledClassName
               }
@@ -51,13 +50,12 @@ const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: Dra
           >
               <ForwardedIconComponent
                   name='Settings'
-                  className='text-primary'
+                  className='text-primary h-3 w-3'
               />
-              <span className='text-mmd font-normal'>Deployment</span>
+              <span className='text-xs font-normal'>Deployment</span>
           </Button>
           <Button
               variant='primary'
-              size='sm'
               className={
                   isRuntimeActive ? activeClassName : enabledClassName
               }
@@ -65,9 +63,9 @@ const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: Dra
           >
               <ForwardedIconComponent
                   name='Binary'
-                  className='text-primary'
+                  className='text-primary h-3 w-3'
               />
-              <span className='text-mmd font-normal'>Runtime</span>
+              <span className='text-xs font-normal'>Runtime</span>
           </Button>
       </div>
   );
@@ -305,7 +303,7 @@ export default function DroqLogsDrawer() {
         >
           <div className="flex flex-col h-[50vh] max-h-[600px]">
             {/* Header */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-muted/50">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-muted/50">
               <div className="flex items-center gap-2">
                 {/* <ForwardedIconComponent name="Terminal" className="h-4 w-4" />
                 <h3 className="font-semibold text-sm">Deployment Logs</h3> */}
@@ -427,7 +425,7 @@ export default function DroqLogsDrawer() {
         >
           <div className="flex flex-col h-[50vh] max-h-[600px]">
             {/* Header */}
-            <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-muted/50">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-muted/50">
               <div className="flex items-center gap-2">
                 {/* <ForwardedIconComponent name="Terminal" className="h-4 w-4" />
                 <h3 className="font-semibold text-sm">Runtime Logs</h3> */}
