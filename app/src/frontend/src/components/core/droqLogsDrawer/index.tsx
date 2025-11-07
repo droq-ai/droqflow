@@ -16,19 +16,19 @@ import { useSidebar } from "@/components/ui/sidebar";
 
 type DrawerType = "deployment" | "runtime" | null;
 
-const disabledClassName = "flex items-center justify-start !gap-1.5 text-left cursor-not-allowed opacity-50 text-muted-foreground bg-background hover:bg-slate-400";
 const enabledClassName = "flex items-center justify-start !gap-1.5 text-left";
+const activeClassName = "flex items-center justify-start !gap-1.5 text-left border-1 border-green-500 bg-green-50 dark:bg-green-950/20 shadow-md transition-all duration-200";
 const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: DrawerType) => void}> = (
   {
     openDrawer,
     setOpenDrawer,
   }
 ) => {
-  const disableDeplymentButton = useMemo(() => {
+  const isDeploymentActive = useMemo(() => {
     return Boolean(openDrawer === "deployment");
   }, [openDrawer]);
 
-  const disableRuntimeButton = useMemo(() => {
+  const isRuntimeActive = useMemo(() => {
     return Boolean(openDrawer === "runtime");
   }, [openDrawer]);
   
@@ -45,28 +45,26 @@ const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: Dra
               variant='primary'
               size='sm'
               className={
-                  disableDeplymentButton ? disabledClassName : enabledClassName
+                  isDeploymentActive ? activeClassName : enabledClassName
               }
               onClick={() => openDrawerHandler("deployment")}
-              disabled={disableDeplymentButton}
           >
               <ForwardedIconComponent
-                  name='Terminal'
+                  name='Settings'
                   className='text-primary'
               />
               <span className='text-mmd font-normal'>Deployment</span>
           </Button>
           <Button
-              disabled={disableRuntimeButton}
               variant='primary'
               size='sm'
               className={
-                  disableRuntimeButton ? disabledClassName : enabledClassName
+                  isRuntimeActive ? activeClassName : enabledClassName
               }
               onClick={() => openDrawerHandler("runtime")}
           >
               <ForwardedIconComponent
-                  name='Terminal'
+                  name='Binary'
                   className='text-primary'
               />
               <span className='text-mmd font-normal'>Runtime</span>
