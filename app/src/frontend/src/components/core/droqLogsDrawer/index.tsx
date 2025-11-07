@@ -16,8 +16,8 @@ import { useSidebar } from "@/components/ui/sidebar";
 
 type DrawerType = "deployment" | "runtime" | null;
 
-const enabledClassName = "flex items-center justify-start !gap-1.5 text-left h-7 px-2";
-const activeClassName = "flex items-center justify-start !gap-1.5 text-left border border-green-500 bg-green-50 dark:bg-green-950/100 shadow-md transition-all duration-200 h-[26px] px-2 box-border";
+const enabledClassName = "flex items-center justify-start !gap-1.5 text-left h-7 pl-2 pr-2";
+const activeClassName = "flex items-center justify-start !gap-1.5 pl-2 pr-2 text-left border border-green-500 bg-green-50 dark:bg-green-950/100 shadow-md transition-all duration-200 h-[26px] box-border";
 const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: DrawerType) => void}> = (
   {
     openDrawer,
@@ -271,7 +271,7 @@ export default function DroqLogsDrawer() {
               className="flex items-center justify-start !gap-1.5 text-left"
               onClick={() => setOpenDrawer(openDrawer === "deployment" ? null : "deployment")}
             >
-              <ForwardedIconComponent name="Terminal" className="text-primary" />
+              <ForwardedIconComponent name="Settings" className="text-primary" />
               <span className="text-mmd font-normal">Deployment</span>
             </Button>
           )}
@@ -282,7 +282,7 @@ export default function DroqLogsDrawer() {
               className="flex items-center justify-start !gap-1.5 text-left"
               onClick={() => setOpenDrawer(openDrawer === "runtime" ? null : "runtime")}
             >
-              <ForwardedIconComponent name="Terminal" className="text-primary" />
+              <ForwardedIconComponent name="Binary" className="text-primary" />
               <span className="text-mmd font-normal">Runtime</span>
             </Button>
           )}
