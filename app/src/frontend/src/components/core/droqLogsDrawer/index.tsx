@@ -80,17 +80,17 @@ export default function DroqLogsDrawer() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalType, setModalType] = useState<DrawerType>(null);
   const { open: sidebarOpen, state: sidebarState } = useSidebar();
-  const [previousDrawer, setPreviousDrawer] = useState<DrawerType>(null);
-  const [shouldAnimate, setShouldAnimate] = useState(false);
+  const [shouldAnimate, setShouldAnimate] = useState(true);
 
   useEffect(() => {
-    if ((previousDrawer === null && openDrawer !== null) || (previousDrawer !== null && openDrawer === null)) {
-      setShouldAnimate(true);
-    } else {
-      setShouldAnimate(false);
-    }
-    setPreviousDrawer(openDrawer);
-  }, [openDrawer, previousDrawer]);
+    const timeout = setTimeout(() => {
+      if (openDrawer) {
+          setShouldAnimate(false);
+      }
+    }, 300);
+    return () => clearTimeout(timeout);
+  }, [openDrawer]);
+  
 
   const { data: deploymentData } = useGetDroqDeploymentByWorkflow(currentFlowId);
 
@@ -324,7 +324,10 @@ export default function DroqLogsDrawer() {
                   <ForwardedIconComponent name="Maximize2" className="h-4 w-4" />
                 </button>
                 <button
-                  onClick={() => setOpenDrawer(null)}
+                  onClick={() => { 
+                    setOpenDrawer(null)
+                    setShouldAnimate(true);
+                  }}
                   className="flex items-center justify-center w-6 h-6 rounded-md hover:bg-accent transition-colors"
                   aria-label="Close deployment logs"
                 >
