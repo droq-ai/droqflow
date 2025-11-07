@@ -117,14 +117,19 @@ class DroqWorkflowDeployer:
         """Extract workflow name from namespace or artifacts directory.
         
         Returns:
-            Workflow name (e.g., "flow1" from "droq-user-flow1")
+            Workflow name (e.g., "workflow-3" from "droq-{uuid}-workflow-3")
         """
         namespace = self._get_namespace()
-        # Namespace format: droq-{user_id}-{workflow_name} or droq-{workflow_name}
-        parts = namespace.split("-")
-        if len(parts) >= 2:
-            # Take the last part as workflow name
-            return parts[-1]
+        # Namespace format: droq-{uuid}-{workflow_name} where UUID has 5 parts when split by '-'
+        # Pattern: droq-{uuid_part1}-{uuid_part2}-{uuid_part3}-{uuid_part4}-{uuid_part5}-{workflow_name}
+        # Remove 'droq-' prefix, then skip UUID (5 parts), rest is workflow name
+        if namespace.startswith("droq-"):
+            parts = namespace[5:].split("-")  # Remove 'droq-' prefix
+            if len(parts) > 5:  # UUID has 5 parts, workflow name is everything after
+                return "-".join(parts[5:])  # Join all parts after UUID
+            elif len(parts) > 0:
+                # No UUID case: everything after 'droq-' is the workflow name
+                return "-".join(parts)
         return "workflow"
     
     def _check_image_exists(self, image_name: str) -> bool:
@@ -201,12 +206,31 @@ class DroqWorkflowDeployer:
         """
         image_name = f"droq-{workflow_name}-orchestrator:latest"
         
+        # Log image name to file if artifacts_dir exists
+        if self.artifacts_dir:
+            log_file = self.artifacts_dir / "deploy.log"
+            try:
+                with open(log_file, 'a', encoding='utf-8') as f:
+                    from datetime import datetime
+                    f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] Building orchestrator image: {image_name}\n")
+                    f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] Workflow name extracted: {workflow_name}\n")
+                    f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] Full image name: {image_name}\n")
+            except Exception as e:
+                logger.debug(f"[Deploy] Could not write to deploy.log: {e}")
+        
+        logger.info(f"[Deploy] 🐳 Building orchestrator image {image_name} (workflow_name={workflow_name})...")
+        
         # Check if image already exists
         if self._check_image_exists(image_name):
             logger.info(f"[Deploy] ✅ Orchestrator image {image_name} already exists, skipping build")
+            if self.artifacts_dir:
+                try:
+                    with open(self.artifacts_dir / "deploy.log", 'a', encoding='utf-8') as f:
+                        from datetime import datetime
+                        f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] ✅ Image {image_name} already exists\n")
+                except Exception:
+                    pass
             return True
-        
-        logger.info(f"[Deploy] 🐳 Building orchestrator image {image_name}...")
         
         # Find repo root (artifacts_dir is typically at app/artifacts/{user}/{workflow})
         # Or at artifacts/{user}/{workflow} in standalone mode
@@ -260,6 +284,19 @@ class DroqWorkflowDeployer:
             ]
             
             logger.info(f"[Deploy] Running: {' '.join(build_cmd)}")
+            
+            # Log build command to file
+            if self.artifacts_dir:
+                try:
+                    with open(self.artifacts_dir / "deploy.log", 'a', encoding='utf-8') as f:
+                        from datetime import datetime
+                        f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] Build command: {' '.join(build_cmd)}\n")
+                        f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] Image name being built: {image_name}\n")
+                        f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] Dockerfile path: {dockerfile_path}\n")
+                        f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] Repo root: {repo_root}\n")
+                except Exception:
+                    pass
+            
             result = subprocess.run(
                 build_cmd,
                 capture_output=True,
@@ -269,14 +306,36 @@ class DroqWorkflowDeployer:
             
             if result.returncode != 0:
                 logger.error(f"[Deploy] ❌ Failed to build orchestrator image: {result.stderr}")
+                if self.artifacts_dir:
+                    try:
+                        with open(self.artifacts_dir / "deploy.log", 'a', encoding='utf-8') as f:
+                            from datetime import datetime
+                            f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] ❌ Build failed with return code {result.returncode}\n")
+                            f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] Build stderr: {result.stderr[:500]}\n")
+                    except Exception:
+                        pass
                 return False
             
             # Verify image exists after build
             if self._check_image_exists(image_name):
                 logger.info(f"[Deploy] ✅ Successfully built orchestrator image {image_name}")
+                if self.artifacts_dir:
+                    try:
+                        with open(self.artifacts_dir / "deploy.log", 'a', encoding='utf-8') as f:
+                            from datetime import datetime
+                            f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] ✅ Successfully built and verified image: {image_name}\n")
+                    except Exception:
+                        pass
                 return True
             else:
                 logger.error(f"[Deploy] ❌ Orchestrator image {image_name} not found after build")
+                if self.artifacts_dir:
+                    try:
+                        with open(self.artifacts_dir / "deploy.log", 'a', encoding='utf-8') as f:
+                            from datetime import datetime
+                            f.write(f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - [Deploy] ❌ Image {image_name} not found after build completed\n")
+                    except Exception:
+                        pass
                 return False
                 
         except subprocess.TimeoutExpired:
