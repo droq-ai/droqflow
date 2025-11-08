@@ -504,7 +504,7 @@ export default function DroqLogsDrawer() {
           transition: "left 0.3s ease-in-out, width 0.3s ease-in-out",
         }}
       >
-        <div className="flex items-center justify-between h-8 px-2">
+        <div className="flex items-center justify-between h-8">
           {/* Left side - Deployment and Runtime buttons */}
           <div className="flex items-center gap-1">
             <Button
@@ -517,7 +517,7 @@ export default function DroqLogsDrawer() {
             >
               <ForwardedIconComponent
                 name="Settings"
-                className={`h-3 w-3 mr-1 ${openDrawer === "deployment" ? "text-primary" : "text-muted-foreground"}`}
+                className={`h-3 w-3 ${openDrawer === "deployment" ? "text-primary" : "text-muted-foreground"}`}
               />
               Deployment
             </Button>
@@ -532,7 +532,7 @@ export default function DroqLogsDrawer() {
             >
               <ForwardedIconComponent
                 name="Binary"
-                className={`h-3 w-3 mr-1 ${openDrawer === "runtime" ? "text-primary" : "text-muted-foreground"}`}
+                className={`h-3 w-3 ${openDrawer === "runtime" ? "text-primary" : "text-muted-foreground"}`}
               />
               Runtime
             </Button>
