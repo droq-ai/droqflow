@@ -257,42 +257,10 @@ export default function DroqLogsDrawer() {
 
   return (
     <>
-      {/* Bottom Left Buttons */}
-      <Panel
-        data-testid="droq_logs_drawer_buttons"
-        className="react-flow__controls !m-2 rounded-md"
-        position="bottom-left"
-      >
-        <div className="flex flex-row gap-2">
-          {showDeploymentButton && (
-            <Button
-              variant="primary"
-              size="sm"
-              className="flex items-center justify-start !gap-1.5 text-left"
-              onClick={() => setOpenDrawer(openDrawer === "deployment" ? null : "deployment")}
-            >
-              <ForwardedIconComponent name="Settings" className="text-primary" />
-              <span className="text-mmd font-normal">Deployment</span>
-            </Button>
-          )}
-          {showRuntimeButton && (
-            <Button
-              variant="primary"
-              size="sm"
-              className="flex items-center justify-start !gap-1.5 text-left"
-              onClick={() => setOpenDrawer(openDrawer === "runtime" ? null : "runtime")}
-            >
-              <ForwardedIconComponent name="Binary" className="text-primary" />
-              <span className="text-mmd font-normal">Runtime</span>
-            </Button>
-          )}
-        </div>
-      </Panel>
-
       {/* Deployment Drawer */}
       {openDrawer === "deployment" && (
         <div
-          className={`fixed bottom-0 right-0 z-[100] bg-background border-t border-border shadow-lg ${
+          className={`fixed bottom-8 right-0 z-[100] bg-background border-t border-l border-r border-border shadow-lg ${
             shouldAnimate ? "animate-in slide-in-from-bottom duration-300" : ""
           } ${
             sidebarOpen && sidebarState === "expanded" ? "left-[17.5rem]" : "left-0"
@@ -417,7 +385,7 @@ export default function DroqLogsDrawer() {
       {/* Runtime Drawer */}
       {openDrawer === "runtime" && (
         <div
-          className={`fixed bottom-0 right-0 z-[100] bg-background border-t border-border shadow-lg ${
+          className={`fixed bottom-8 right-0 z-[100] bg-background border-t border-l border-r border-border shadow-lg ${
             shouldAnimate ? "animate-in slide-in-from-bottom duration-300" : ""
           } ${
             sidebarOpen && sidebarState === "expanded" ? "left-[17.5rem]" : "left-0"
@@ -526,6 +494,65 @@ export default function DroqLogsDrawer() {
           </div>
         </div>
       )}
+
+      {/* Footer - VS Code Style */}
+      <div
+        className={`fixed bottom-0 z-[60] bg-background border-t border-border dark:bg-background dark:border-border ${
+          sidebarOpen && sidebarState === "expanded" ? "left-[17.5rem] right-0" : "left-0 right-0"
+        }`}
+        style={{
+          transition: "left 0.3s ease-in-out, width 0.3s ease-in-out",
+        }}
+      >
+        <div className="flex items-center justify-between h-8 px-2">
+          {/* Left side - Deployment and Runtime buttons */}
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              className={`h-6 px-2 text-xs font-normal hover:bg-muted rounded-none ${
+                openDrawer === "deployment" ? "bg-muted text-primary" : "text-muted-foreground"
+              }`}
+              onClick={() => setOpenDrawer(openDrawer === "deployment" ? null : "deployment")}
+            >
+              <ForwardedIconComponent
+                name="Settings"
+                className={`h-3 w-3 mr-1 ${openDrawer === "deployment" ? "text-primary" : "text-muted-foreground"}`}
+              />
+              Deployment
+            </Button>
+            <div className="w-px h-4 bg-border dark:border-zinc-700 mx-1" />
+            <Button
+              variant="ghost"
+              size="sm"
+              className={`h-6 px-2 text-xs font-normal hover:bg-muted rounded-none ${
+                openDrawer === "runtime" ? "bg-muted text-primary" : "text-muted-foreground"
+              }`}
+              onClick={() => setOpenDrawer(openDrawer === "runtime" ? null : "runtime")}
+            >
+              <ForwardedIconComponent
+                name="Binary"
+                className={`h-3 w-3 mr-1 ${openDrawer === "runtime" ? "text-primary" : "text-muted-foreground"}`}
+              />
+              Runtime
+            </Button>
+          </div>
+
+          {/* Right side - Status indicators */}
+          <div className="flex items-center gap-2 text-muted-foreground text-xs">
+            {(workflowStatus?.state === "BUILDING" || workflowStatus?.state === "DEPLOYING") && (
+              <div className="flex items-center gap-1">
+                <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
+                <span className="text-xs text-primary">{workflowStatus?.state}</span>
+              </div>
+            )}
+            {/* <span className="text-xs">DroqFlow Logs</span> */}
+          </div>
+        </div>
+      </div>
+
+      {/* Spacer to prevent content from being hidden behind footer */}
+      <div className="h-8" />
 
       {/* Expanded Modals */}
       {isModalOpen && modalType === "deployment" && (
