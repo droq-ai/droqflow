@@ -45,7 +45,7 @@ export default function DroqWorkflowLifecycle({
     stage: string;
     errors?: Array<{ stage: string; message: string }>;
   } | null>(null);
-  const { showStopModal, setShowStopModal, showCleanModal, setShowCleanModal } = useWorkflowLifecycleStore();
+  const { showStopModal, setShowStopModal, showCleanModal, setShowCleanModal, triggerDeployLogsDrawer } = useWorkflowLifecycleStore();
   // Manual tracking for clean pending state to ensure overlay shows
   const [isCleanPendingManual, setIsCleanPendingManual] = useState(false);
   
@@ -270,6 +270,9 @@ export default function DroqWorkflowLifecycle({
       });
       return;
     }
+
+    // Trigger deployment logs drawer to open
+    triggerDeployLogsDrawer();
 
     setIsDeploying(true);
     setDeploymentProgress({ progress: 0, stage: "Starting deployment..." });

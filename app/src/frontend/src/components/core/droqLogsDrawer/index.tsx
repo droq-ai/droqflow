@@ -76,13 +76,11 @@ export default function DroqLogsDrawer() {
   const currentFlowId = useFlowsManagerStore((state) => state.currentFlowId);
   const currentFlow = useFlowsManagerStore((state) => state.currentFlow);
   const userData = useAuthStore((state) => state.userData);
-  const [openDrawer, setOpenDrawer] = useState<DrawerType>(null);
   const { shouldOpen, closeModal } = useDeploymentLogs();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalType, setModalType] = useState<DrawerType>(null);
   const { open: sidebarOpen, state: sidebarState } = useSidebar();
-  const { showStopModal, showCleanModal } = useWorkflowLifecycleStore();
-  const [shouldAnimate, setShouldAnimate] = useState(true);
+  const { showStopModal, showCleanModal, openDrawer, shouldAnimate, setOpenDrawer, setShouldAnimate } = useWorkflowLifecycleStore();
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -427,7 +425,10 @@ export default function DroqLogsDrawer() {
                   <ForwardedIconComponent name="Maximize2" className="h-4 w-4" />
                 </button>
                 <button
-                  onClick={() => setOpenDrawer(null)}
+                  onClick={() => {
+                    setOpenDrawer(null);
+                    setShouldAnimate(true);
+                  }}
                   className="flex items-center justify-center w-6 h-6 rounded-md hover:bg-accent transition-colors"
                   aria-label="Close runtime logs"
                 >
