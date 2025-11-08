@@ -13,6 +13,7 @@ import { useGetDroqDeploymentLogs } from "@/controllers/API/queries/droq/use-get
 import { useGetDroqWorkflowLogs } from "@/controllers/API/queries/droq/use-get-droq-workflow-logs";
 import { useGetDroqRuntimeLogs } from "@/controllers/API/queries/droq/use-get-droq-runtime-logs";
 import { useSidebar } from "@/components/ui/sidebar";
+import { useWorkflowLifecycleStore } from "@/stores/workflowLifecycleStore";
 
 type DrawerType = "deployment" | "runtime" | null;
 
@@ -80,6 +81,7 @@ export default function DroqLogsDrawer() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalType, setModalType] = useState<DrawerType>(null);
   const { open: sidebarOpen, state: sidebarState } = useSidebar();
+  const { showStopModal, showCleanModal } = useWorkflowLifecycleStore();
   const [shouldAnimate, setShouldAnimate] = useState(true);
 
   useEffect(() => {
@@ -119,6 +121,14 @@ export default function DroqLogsDrawer() {
       closeModal();
     }
   }, [shouldOpen, closeModal]);
+
+  // Close logs window when stop or clean modals are opened
+  useEffect(() => {
+    if ((showStopModal || showCleanModal) && openDrawer !== null) {
+      setOpenDrawer(null);
+      setShouldAnimate(true);
+    }
+  }, [showStopModal, showCleanModal, openDrawer]);
 
   // ALWAYS show buttons - let users access logs even if deployment doesn't exist yet
   // Always show both buttons for better UX (users can access logs anytime)
@@ -497,7 +507,7 @@ export default function DroqLogsDrawer() {
 
       {/* Footer - VS Code Style */}
       <div
-        className={`fixed bottom-0 z-[60] bg-background border-t border-border dark:bg-background dark:border-border ${
+        className={`fixed bottom-0 z-[30] bg-background border-t border-border dark:bg-background dark:border-border ${
           sidebarOpen && sidebarState === "expanded" ? "left-[17.5rem] right-0" : "left-0 right-0"
         }`}
         style={{
