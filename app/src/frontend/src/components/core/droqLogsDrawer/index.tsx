@@ -404,7 +404,7 @@ export default function DroqLogsDrawer() {
         >
           <div className="flex flex-col h-[50vh] max-h-[600px]">
             {/* Header */}
-            <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-muted/50">
+            <div className="flex items-center justify-between px-3 py-1 border-b border-border bg-muted/50">
               <div className="flex items-center gap-2">
                 {/* <ForwardedIconComponent name="Terminal" className="h-4 w-4" />
                 <h3 className="font-semibold text-sm">Runtime Logs</h3> */}
@@ -419,7 +419,7 @@ export default function DroqLogsDrawer() {
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => handleExpand("runtime")}
-                  className="flex items-center justify-center w-6 h-6 rounded-md hover:bg-accent transition-colors"
+                  className="flex items-center justify-center w-6 h-5 rounded-md hover:bg-accent transition-colors"
                   aria-label="Expand runtime logs"
                 >
                   <ForwardedIconComponent name="Maximize2" className="h-4 w-4" />
@@ -429,7 +429,7 @@ export default function DroqLogsDrawer() {
                     setOpenDrawer(null);
                     setShouldAnimate(true);
                   }}
-                  className="flex items-center justify-center w-6 h-6 rounded-md hover:bg-accent transition-colors"
+                  className="flex items-center justify-center w-6 h-5 rounded-md hover:bg-accent transition-colors"
                   aria-label="Close runtime logs"
                 >
                   <ForwardedIconComponent name="X" className="h-4 w-4" />
