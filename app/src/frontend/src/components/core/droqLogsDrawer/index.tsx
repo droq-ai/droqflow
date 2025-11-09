@@ -268,7 +268,7 @@ export default function DroqLogsDrawer() {
       {/* Deployment Drawer */}
       {openDrawer === "deployment" && (
         <div
-          className={`fixed bottom-8 right-0 z-[100] bg-background border-t border-l border-r border-border shadow-lg ${
+          className={`fixed bottom-8 right-0 z-[100] bg-background border-t border-l border-r border-border ${
             shouldAnimate ? "animate-in slide-in-from-bottom duration-300" : ""
           } ${
             sidebarOpen && sidebarState === "expanded" ? "left-[17.5rem]" : "left-0"
@@ -393,7 +393,7 @@ export default function DroqLogsDrawer() {
       {/* Runtime Drawer */}
       {openDrawer === "runtime" && (
         <div
-          className={`fixed bottom-8 right-0 z-[100] bg-background border-t border-l border-r border-border shadow-lg ${
+          className={`fixed bottom-8 right-0 z-[100] bg-background border-t border-l border-r border-border ${
             shouldAnimate ? "animate-in slide-in-from-bottom duration-300" : ""
           } ${
             sidebarOpen && sidebarState === "expanded" ? "left-[17.5rem]" : "left-0"
