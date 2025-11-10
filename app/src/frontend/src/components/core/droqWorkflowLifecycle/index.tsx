@@ -21,6 +21,7 @@ import useFlowStore from "@/stores/flowStore";
 import { useShallow } from "zustand/react/shallow";
 import useAlertStore from "@/stores/alertStore";
 import { useDeploymentLogs } from "@/contexts/deploymentLogsContext";
+import { useWorkflowLifecycleStore } from "@/stores/workflowLifecycleStore";
 import StopWorkflowConfirmationModal from "@/modals/stopWorkflowConfirmationModal";
 import CleanWorkflowConfirmationModal from "@/modals/cleanWorkflowConfirmationModal";
 import BlockingOverlay from "@/components/core/blockingOverlay";
@@ -44,8 +45,7 @@ export default function DroqWorkflowLifecycle({
     stage: string;
     errors?: Array<{ stage: string; message: string }>;
   } | null>(null);
-  const [showStopModal, setShowStopModal] = useState(false);
-  const [showCleanModal, setShowCleanModal] = useState(false);
+  const { showStopModal, setShowStopModal, showCleanModal, setShowCleanModal, triggerDeployLogsDrawer } = useWorkflowLifecycleStore();
   // Manual tracking for clean pending state to ensure overlay shows
   const [isCleanPendingManual, setIsCleanPendingManual] = useState(false);
   
@@ -270,11 +270,14 @@ export default function DroqWorkflowLifecycle({
       });
       return;
     }
-    
+
+    // Trigger deployment logs drawer to open
+    triggerDeployLogsDrawer();
+
     setIsDeploying(true);
     setDeploymentProgress({ progress: 0, stage: "Starting deployment..." });
     setDeploymentStatus("deploying");
-    
+
     // Let backend handle YAML conversion automatically
     // Just call deploy with flow_id - backend will convert if needed
     deployWorkflow({

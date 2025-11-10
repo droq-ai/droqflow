@@ -25,6 +25,7 @@ const CanvasControls = ({ children }: { children?: ReactNode }) => {
       data-testid="main_canvas_controls"
       className="react-flow__controls !left-auto !m-2 flex !flex-row rounded-md border border-border bg-background fill-foreground stroke-foreground text-primary [&>button]:border-0"
       position="bottom-right"
+      style={{ bottom: '33px' }}
     >
       {children}
       {children && (
