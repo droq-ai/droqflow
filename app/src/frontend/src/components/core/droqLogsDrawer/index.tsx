@@ -17,61 +17,6 @@ import { useWorkflowLifecycleStore } from "@/stores/workflowLifecycleStore";
 
 type DrawerType = "deployment" | "runtime" | null;
 
-// const enabledClassName = "flex items-center justify-start !gap-1.5 text-left h-7 pl-2 pr-2";
-// const activeClassName = "flex items-center justify-start !gap-1.5 pl-2 pr-2 text-left border border-green-500 bg-green-50 dark:bg-green-950/100 shadow-md transition-all duration-200 h-[26px] box-border";
-// const DrawerTabs: React.FC<{ openDrawer: DrawerType; setOpenDrawer: (drawer: DrawerType) => void}> = (
-//   {
-//     openDrawer,
-//     setOpenDrawer,
-//   }
-// ) => {
-//   const isDeploymentActive = useMemo(() => {
-//     return Boolean(openDrawer === "deployment");
-//   }, [openDrawer]);
-
-//   const isRuntimeActive = useMemo(() => {
-//     return Boolean(openDrawer === "runtime");
-//   }, [openDrawer]);
-  
-
-//   const openDrawerHandler = (drawer: DrawerType) => {
-//     if(openDrawer !== drawer){
-//       setOpenDrawer(drawer);
-//     }
-//   }
-
-//   return (
-//       <div className='flex flex-row gap-2 mr-6'>
-//           <Button
-//               variant='primary'
-//               className={
-//                   isDeploymentActive ? activeClassName : enabledClassName
-//               }
-//               onClick={() => openDrawerHandler("deployment")}
-//           >
-//               <ForwardedIconComponent
-//                   name='Settings'
-//                   className='text-primary h-3 w-3'
-//               />
-//               <span className='text-xs font-normal'>Deployment</span>
-//           </Button>
-//           <Button
-//               variant='primary'
-//               className={
-//                   isRuntimeActive ? activeClassName : enabledClassName
-//               }
-//               onClick={() => openDrawerHandler("runtime")}
-//           >
-//               <ForwardedIconComponent
-//                   name='Binary'
-//                   className='text-primary h-3 w-3'
-//               />
-//               <span className='text-xs font-normal'>Runtime</span>
-//           </Button>
-//       </div>
-//   );
-// }
-
 export default function DroqLogsDrawer() {
   const currentFlowId = useFlowsManagerStore((state) => state.currentFlowId);
   const currentFlow = useFlowsManagerStore((state) => state.currentFlow);
