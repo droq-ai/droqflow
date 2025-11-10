@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { DialogClose } from "@radix-ui/react-dialog";
 import { AlertTriangle, Trash2 } from "lucide-react";
 import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
 import {
   Dialog,
   DialogContent,
@@ -23,16 +25,25 @@ export default function CleanWorkflowConfirmationModal({
   open?: boolean;
   setOpen?: (open: boolean) => void;
 }) {
+  const [confirmationText, setConfirmationText] = useState("");
+
+  // Check if confirmation text matches the workflow name
+  const isConfirmed = workflowName && confirmationText === workflowName;
+
+  // Reset confirmation text when modal opens/closes
+  const handleOpenChange = (open: boolean) => {
+    if (!open) {
+      setConfirmationText("");
+    }
+    setOpen?.(open);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle>
             <div className="flex items-center gap-2">
-              <Trash2
-                className="h-6 w-6 text-destructive"
-                strokeWidth={1.5}
-              />
               <span>Remove Deployment</span>
             </div>
           </DialogTitle>
@@ -69,6 +80,20 @@ export default function CleanWorkflowConfirmationModal({
               </p>
             </div>
           </div>
+          <div className="space-y-2">
+            <label htmlFor="confirmation-input" className="text-sm font-medium">
+              Type <span className="font-mono bg-muted px-1 rounded">{workflowName || "workflow name"}</span> to confirm:
+            </label>
+            <Input
+              id="confirmation-input"
+              type="text"
+              value={confirmationText}
+              onChange={(e) => setConfirmationText(e.target.value)}
+              placeholder={workflowName || "workflow name"}
+              className="w-full"
+              data-testid="workflow-confirmation-input"
+            />
+          </div>
         </div>
         <DialogFooter>
           <DialogClose asChild>
@@ -81,8 +106,7 @@ export default function CleanWorkflowConfirmationModal({
               Cancel
             </Button>
           </DialogClose>
-          <DialogClose asChild>
-            <Button
+          <Button
               type="submit"
               variant="destructive"
               onClick={(e) => {
@@ -92,11 +116,11 @@ export default function CleanWorkflowConfirmationModal({
               }}
               data-testid="btn_confirm_clean_workflow_modal"
               className="gap-2"
+              disabled={!isConfirmed}
             >
               <Trash2 className="h-4 w-4" />
-              Remove Deployment
+              Remove
             </Button>
-          </DialogClose>
         </DialogFooter>
       </DialogContent>
     </Dialog>
