@@ -56,12 +56,12 @@ export default function CleanWorkflowConfirmationModal({
           </DialogDescription>
         </DialogHeader>
         <div className="py-4 space-y-3">
-          <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-4 space-y-2">
+          <div className="p-4 pt-0 space-y-2">
             <div className="flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 text-destructive mt-0.5 flex-shrink-0" />
+              {/* <AlertTriangle className="h-4 w-4 text-destructive mt-0.5 flex-shrink-0" /> */}
               <div className="text-sm text-foreground space-y-1">
                 <p className="font-semibold">This action will permanently remove:</p>
-                <ul className="list-disc list-inside space-y-1 text-muted-foreground ml-2">
+                <ul className="list-disc list-inside space-y-1 ml-2">
                   <li>Kubernetes namespace and all resources</li>
                   <li>All deployment artifacts and generated files</li>
                   <li>All deployment logs</li>
@@ -70,10 +70,10 @@ export default function CleanWorkflowConfirmationModal({
               </div>
             </div>
           </div>
-          <div className="bg-yellow-500/10 border border-yellow-500/20 rounded-lg p-3">
+          <div className="dark:bg-inherit-yellow-500/5 bg-yellow-400/25 border dark:border-yellow-500/20 border-yellow-500/40 rounded-lg p-3">
             <div className="flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 text-yellow-600 dark:text-yellow-500 mt-0.5 flex-shrink-0" />
-              <p className="text-sm text-yellow-800 dark:text-yellow-200">
+              <p className="text-sm text-black dark:text-white">
                 <span className="font-semibold">Warning:</span> This action
                 cannot be undone. You will need to redeploy the workflow to use
                 it again.
