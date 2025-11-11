@@ -60,6 +60,9 @@ export default function DroqWorkflowLifecycle({
   // Detect workflow type if not provided
   const nodes = useFlowStore(useShallow((state) => state.nodes));
   const detectedType = workflowType || detectWorkflowType(nodes);
+
+  // Check if editor is empty (no nodes)
+  const isEditorEmpty = !nodes || nodes.length === 0;
   
   // ALWAYS show the component - let the backend handle validation
   // The component will show deploy button for any workflow
@@ -593,10 +596,10 @@ export default function DroqWorkflowLifecycle({
       <div className="flex items-center gap-2">
         {!isDeployedForUI && !isDeployingState ? (
           // No deployment exists and not deploying - show Deploy button only
-          <ShadTooltip content="Deploy workflow to Kubernetes">
+          <ShadTooltip content={isEditorEmpty ? "Cannot deploy: Editor is empty. Add some nodes first." : "Deploy workflow to Kubernetes"}>
             <button
               onClick={handleDeploy}
-              disabled={isLoading || isDeploying}
+              disabled={isLoading || isDeploying || isEditorEmpty}
               className="flex items-center gap-1.5 rounded-md border bg-background px-2 py-1.5 text-sm transition-colors hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
               data-testid="droq-deploy-button"
             >
