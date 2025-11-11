@@ -14,10 +14,6 @@ from uuid import UUID
 from lfx.log.logger import logger
 from sqlmodel import select
 
-from langflow.services.droq.utils import setup_sdk_path
-
-# Add SDK to path
-setup_sdk_path()
 
 from langflow.services.database.models.droq.artifacts.model import (
     ArtifactTypeEnum,
@@ -25,7 +21,7 @@ from langflow.services.database.models.droq.artifacts.model import (
     DroqArtifactCreate,
     StorageBackendEnum,
 )
-from sdk.models import ArtifactManifests
+from droqflow.models import ArtifactManifests
 
 if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession

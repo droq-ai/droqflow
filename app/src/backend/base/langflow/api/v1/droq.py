@@ -13,10 +13,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from lfx.log import logger
 
-# Add SDK to path for imports
-from langflow.services.droq.utils import setup_sdk_path
-
-setup_sdk_path()
 
 from langflow.api.utils import CurrentActiveUser, DbSession
 from langflow.services.database.models.flow.model import Flow, FlowRead
@@ -61,7 +57,6 @@ def get_pod_registry() -> "DroqPodRegistry":
     from langflow.services.droq.pods import DroqPodRegistry
     
     # Try to detect project root from SDK path
-    # Check the paths that were added by setup_sdk_path()
     project_root = None
     for path_str in sys.path[:3]:  # Check first few paths (where SDK would be)
         path_obj = Path(path_str)
@@ -444,10 +439,8 @@ def _get_logs_client(namespace: str):
         namespace: Kubernetes namespace for the workflow
     """
     # Setup SDK path using utility
-    from langflow.services.droq.utils import setup_sdk_path
-    setup_sdk_path()
     
-    from sdk.api.loki import LokiLogsClient
+    from droqflow.api.loki import LokiLogsClient
     
     loki_url = os.getenv("LOKI_URL", "http://localhost:3100")
     return LokiLogsClient(base_url=loki_url, namespace=namespace)
@@ -460,10 +453,8 @@ def _get_health_client(namespace: str):
         namespace: Kubernetes namespace for the workflow
     """
     # Setup SDK path using utility
-    from langflow.services.droq.utils import setup_sdk_path
-    setup_sdk_path()
     
-    from sdk.api.k8s import K8sHealthClient
+    from droqflow.api.k8s import K8sHealthClient
     return K8sHealthClient(namespace=namespace)
 
 
@@ -507,7 +498,7 @@ async def get_runtime_logs(
         namespace_exists = False
         try:
             from kubernetes import client as k8s_client
-            from sdk.api.k8s import _load_kube_config
+            from droqflow.api.k8s import _load_kube_config
             _load_kube_config()
             core_v1 = k8s_client.CoreV1Api()
             try:
@@ -535,10 +526,8 @@ async def get_runtime_logs(
         }
         
         # Setup SDK path using utility
-        from langflow.services.droq.utils import setup_sdk_path
-        setup_sdk_path()
         
-        from sdk.api.interfaces import LogsQuery
+        from droqflow.api.interfaces import LogsQuery
         
         # Get health to know which agents exist - use Kubernetes API directly if namespace exists
         workflow_health = {}
@@ -552,7 +541,7 @@ async def get_runtime_logs(
                 # Fallback: query pods directly from Kubernetes
                 try:
                     from kubernetes import client as k8s_client
-                    from sdk.api.k8s import _load_kube_config
+                    from droqflow.api.k8s import _load_kube_config
                     _load_kube_config()
                     core_v1 = k8s_client.CoreV1Api()
                     
@@ -659,7 +648,7 @@ async def get_runtime_logs(
                     if len(log_entries) == 0:
                         try:
                             from kubernetes import client
-                            from sdk.api.k8s import _load_kube_config
+                            from droqflow.api.k8s import _load_kube_config
                             _load_kube_config()
                             core_v1 = client.CoreV1Api()
                             
@@ -797,7 +786,7 @@ async def get_workflow_status_with_logs(
         namespace_exists = False
         try:
             from kubernetes import client as k8s_client
-            from sdk.api.k8s import _load_kube_config
+            from droqflow.api.k8s import _load_kube_config
             _load_kube_config()
             core_v1 = k8s_client.CoreV1Api()
             try:
@@ -999,10 +988,8 @@ async def get_workflow_status_with_logs(
         
         # Combine health and logs for each agent
         # Setup SDK path using utility
-        from langflow.services.droq.utils import setup_sdk_path
-        setup_sdk_path()
         
-        from sdk.api.interfaces import LogsQuery
+        from droqflow.api.interfaces import LogsQuery
         
         for agent_name, agent_health in workflow_health.items():
             agent_data = {
@@ -2064,11 +2051,9 @@ async def stop_workflow(
             logger.info(f"[Stop] ========== STEP 1: Stopping Workflow (Scale Down + Cleanup) ==========")
             try:
                 logger.info(f"[Stop] Setting up SDK path...")
-                from langflow.services.droq.utils import setup_sdk_path
-                setup_sdk_path()
                 
                 logger.info(f"[Stop] Importing SDK deployer...")
-                from sdk.deploy import DroqWorkflowDeployer
+                from droqflow.deploy import DroqWorkflowDeployer
                 
                 # Create deployer instance with namespace only (no artifacts_dir needed for stop/clean)
                 logger.info(f"[Stop] Creating deployer with namespace: {namespace}")
@@ -2362,10 +2347,8 @@ async def stop_workflow(
         else:
             # Stop workflow: Only scale down deployments (without cleanup) - preserves logs and artifacts
             try:
-                from langflow.services.droq.utils import setup_sdk_path
-                setup_sdk_path()
                 
-                from sdk.deploy import DroqWorkflowDeployer
+                from droqflow.deploy import DroqWorkflowDeployer
                 
                 # Create deployer instance with namespace only (no artifacts_dir needed)
                 logger.info(f"[Stop] Creating deployer with namespace: {namespace}")
@@ -2529,7 +2512,7 @@ async def start_workflow(
         namespace_exists = False
         try:
             from kubernetes import client as k8s_client
-            from sdk.api.k8s import _load_kube_config
+            from droqflow.api.k8s import _load_kube_config
             _load_kube_config()
             core_v1 = k8s_client.CoreV1Api()
             try:
@@ -2584,10 +2567,8 @@ async def start_workflow(
         
         # Use SDK deployer to scale up deployments
         try:
-            from langflow.services.droq.utils import setup_sdk_path
-            setup_sdk_path()
             
-            from sdk.deploy import DroqWorkflowDeployer
+            from droqflow.deploy import DroqWorkflowDeployer
             
             # Create deployer instance with namespace only (no artifacts_dir needed)
             logger.info(f"[Start] Creating deployer with namespace: {namespace}")
@@ -2755,10 +2736,8 @@ async def clean_workflow(
         # Step 1: Use SDK deployer to stop and clean namespace
         logger.info(f"[Clean] ========== STEP 1: Cleaning Kubernetes Resources ==========")
         try:
-            from langflow.services.droq.utils import setup_sdk_path
-            setup_sdk_path()
             
-            from sdk.deploy import DroqWorkflowDeployer
+            from droqflow.deploy import DroqWorkflowDeployer
             
             # Create deployer instance with namespace only (no artifacts_dir needed)
             logger.info(f"[Clean] Creating deployer with namespace: {namespace}")

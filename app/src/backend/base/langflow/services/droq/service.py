@@ -364,12 +364,7 @@ class DroqService(Service):
                     # Fall through to simple SDK deployment
             
             # Fallback: Simple SDK deployment (for backward compatibility or when user_id not provided)
-            from langflow.services.droq.utils import setup_sdk_path
-            
-            # Add SDK to path
-            setup_sdk_path()
-            
-            from sdk.build import DroqWorkflowBuilder
+            from droqflow.build import DroqWorkflowBuilder
             
             # Build workflow artifacts using SDK (in-memory YAML support)
             builder = DroqWorkflowBuilder(yaml_content=yaml_content)
