@@ -56,13 +56,6 @@ export LANGFLOW_CONFIG_DIR="${LANGFLOW_CONFIG_DIR:-./langflow-data}"
 export LOKI_URL="${LOKI_URL:-http://localhost:30310}"
 export DROQ_NAMESPACE="${DROQ_NAMESPACE:-droq-workflow}"
 
-# Add SDK to PYTHONPATH for local development
-SDK_PATH="$(cd "$(dirname "$0")/../sdk" && pwd)"
-if [ -d "$SDK_PATH" ]; then
-    export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$SDK_PATH"
-    echo "Added SDK to PYTHONPATH: $SDK_PATH"
-fi
-
 echo "Using database: $LANGFLOW_DATABASE_URL"
 echo ""
 
