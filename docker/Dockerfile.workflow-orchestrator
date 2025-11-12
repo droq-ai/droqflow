@@ -12,10 +12,12 @@ RUN apt-get update && apt-get install -y \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy SDK only; workflow is provided at runtime via ConfigMap or API
-COPY sdk ./sdk
+# Copy droqflow SDK package from local installation (workflow is provided at runtime via ConfigMap or API)
+# Copy the droqflow package from the virtual environment
+COPY app/.venv/lib/python3.12/site-packages/droqflow /usr/local/lib/python3.11/site-packages/droqflow
+COPY app/.venv/lib/python3.12/site-packages/droqflow-*.dist-info /usr/local/lib/python3.11/site-packages/
 
-# Use SDK orchestrator module as entrypoint
+# Use droqflow orchestrator module as entrypoint
 
 # Create non-root user
 RUN useradd -m -u 1000 orchestrator && chown -R orchestrator:orchestrator /app
@@ -25,4 +27,4 @@ USER orchestrator
 EXPOSE 3500 50000
 
 # Start the orchestrator
-CMD ["python", "-m", "sdk.orchestrator"]
+CMD ["python", "-m", "droqflow.orchestrator"]
