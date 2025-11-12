@@ -19,13 +19,9 @@ from uuid import UUID, uuid4
 
 from lfx.log.logger import logger
 
-from langflow.services.droq.utils import setup_sdk_path
 
-# Add SDK to path
-setup_sdk_path()
-
-from sdk.build import DroqWorkflowBuilder
-from sdk.exceptions import (
+from droqflow.build import DroqWorkflowBuilder
+from droqflow.exceptions import (
     ArtifactGenerationError,
     DeploymentError,
     DroqWorkflowError as SDKDroqWorkflowError,

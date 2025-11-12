@@ -136,6 +136,7 @@ dependencies = [
     "vlmrun[all]>=0.2.0",
     "cuga==0.1.2",
     "astrapy>=2.1.0,<3.0.0",
+    "droqflow",
 ]
 
 
@@ -193,6 +194,7 @@ dev = [
 langflow-base = { workspace = true }
 langflow = { workspace = true }
 lfx = { workspace = true }
+droqflow = { git = "ssh://git@github.com/droq-ai/droqflow-sdk-py.git", rev = "develop" }
 
 [tool.uv.workspace]
 members = [
