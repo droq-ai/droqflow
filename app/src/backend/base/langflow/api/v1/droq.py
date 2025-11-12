@@ -6,14 +6,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Optional
 from uuid import UUID
+import json
 import os
 import sys
+import yaml
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from lfx.log import logger
-
-
 from langflow.api.utils import CurrentActiveUser, DbSession
 from langflow.services.database.models.flow.model import Flow, FlowRead
 from langflow.services.database.service import DatabaseService
@@ -31,39 +31,54 @@ from langflow.services.droq.schema import (
     ValidateResponse,
 )
 
+from kubernetes import client as k8s_client
+from droqflow.api.k8s import _load_kube_config
+from droqflow.api.loki import LokiLogsClient
+from droqflow.api.k8s import K8sHealthClient
+from droqflow.api.interfaces import LogsQuery
+from droqflow.deploy import DroqWorkflowDeployer
+from langflow.services.droq.factory import DroqServiceFactory
+from langflow.services.schema import ServiceType
+from langflow.services.deps import get_service
+from langflow.services.droq.pods import DroqPodRegistry
+from langflow.services.droq.utils import save_workflow_artifacts
+
+
+def _resolve_project_root_for_pods() -> Path:
+    """Determine project root (directory that contains agents/) for DroqPodRegistry."""
+    env_root = os.getenv("DROQ_PROJECT_ROOT")
+    if env_root:
+        candidate = Path(env_root)
+        if (candidate / "agents").exists():
+            return candidate
+
+    current_file = Path(__file__).resolve()
+    for parent in current_file.parents:
+        if (parent / "agents").exists():
+            return parent
+    return Path.cwd()
+
+
 # Build router
 router = APIRouter(prefix="/droq", tags=["Droq"])
 
 
 def get_droq_service() -> DroqService:
     """Get DroqService instance."""
-    from langflow.services.droq.factory import DroqServiceFactory
-    from langflow.services.schema import ServiceType
-    from langflow.services.deps import get_service
-    
     return get_service(ServiceType.DROQ_SERVICE, DroqServiceFactory())
 
 
 def get_deployment_registry() -> DeploymentRegistry:
     """Get DeploymentRegistry instance."""
     from langflow.services.deps import get_db_service
-    
+
     database_service = get_db_service()
     return DeploymentRegistry(database_service)
 
 
-def get_pod_registry() -> "DroqPodRegistry":
-    """Get DroqPodRegistry instance for pod image management."""
-    from langflow.services.droq.pods import DroqPodRegistry
-    
-    # Try to detect project root from SDK path
-    project_root = None
-    for path_str in sys.path[:3]:  # Check first few paths (where SDK would be)
-        path_obj = Path(path_str)
-        if (path_obj / "agents").exists() and (path_obj / "sdk").exists():
-            project_root = path_obj
-            break
-    
+def get_pod_registry() -> DroqPodRegistry:
+    """Get DroqPodRegistry instance for pod image management using repository root."""
+    project_root = _resolve_project_root_for_pods()
     return DroqPodRegistry(project_root=project_root)
 
 
@@ -117,6 +132,11 @@ async def convert_workflow(
             if not request.workflow_name:
                 request.workflow_name = flow.name
         
+        workflow_name_for_artifacts = (
+            request.workflow_name
+            or (flow_data.get("name") if isinstance(flow_data, dict) else "unnamed_workflow")
+        )
+
         # Perform conversion
         response = droq_service.convert_workflow(request, flow_data)
         
@@ -125,6 +145,31 @@ async def convert_workflow(
             f"(nodes: {response.nodes_count}, streams: {response.streams_count})"
         )
         
+        # Save converted YAML back to flow data for future use
+        if request.flow_id and response.yaml_content:
+            try:
+                from sqlmodel import select
+
+                async with session.begin():
+                    stmt = select(Flow).where(Flow.id == request.flow_id)
+                    result = await session.exec(stmt)
+                    flow = result.first()
+                    if flow and isinstance(flow.data, dict):
+                        flow.data.setdefault("_droq_metadata", {})
+                        flow.data["_droq_metadata"]["droq_yaml"] = response.yaml_content
+                        flow.data["_droq_metadata"]["workflow_type"] = response.workflow_type
+                        session.add(flow)
+            except Exception as save_error:
+                logger.warning(f"[Convert] Failed to save YAML back to flow metadata: {save_error}")
+
+        save_workflow_artifacts(
+            user_id=str(current_user.id),
+            workflow_name=response.workflow_name or workflow_name_for_artifacts,
+            langflow_data=flow_data,
+            droq_yaml=response.yaml_content,
+            logger=logger,
+            context="convert",
+        )
         return response
     
     except HTTPException:
@@ -242,6 +287,34 @@ async def deploy_workflow(
                 droq_meta = flow.data.get("_droq_metadata", {})
                 if isinstance(droq_meta, dict) and droq_meta.get("droq_yaml"):
                     request.yaml_content = droq_meta.get("droq_yaml")
+
+        if request.yaml_content:
+            try:
+                parsed_yaml = yaml.safe_load(request.yaml_content)
+                workflow_nodes = (
+                    parsed_yaml.get("workflow", {}).get("nodes", [])
+                    if isinstance(parsed_yaml, dict)
+                    else []
+                )
+                missing_docker_image = False
+                for node in workflow_nodes:
+                    if not isinstance(node, dict):
+                        continue
+                    if node.get("type") == "compute":
+                        config = node.get("config") or {}
+                        if not isinstance(config, dict) or not config.get("docker_image"):
+                            missing_docker_image = True
+                            break
+                if missing_docker_image:
+                    logger.info(
+                        "[Deploy] Cached Droq YAML missing docker_image for compute nodes; regenerating YAML."
+                    )
+                    request.yaml_content = None
+            except Exception as parse_error:
+                logger.warning(
+                    f"[Deploy] Failed to parse cached Droq YAML ({parse_error}); regenerating YAML."
+                )
+                request.yaml_content = None
         
         # Get database service early for conversion save
         database_service = get_db_service()
@@ -294,6 +367,15 @@ async def deploy_workflow(
                     status_code=400,
                     detail=f"Failed to convert workflow to Droq YAML: {str(convert_error)}"
                 )
+
+        save_workflow_artifacts(
+            user_id=str(current_user.id),
+            workflow_name=flow.name or "unnamed_workflow",
+            langflow_data=flow.data,
+            droq_yaml=request.yaml_content,
+            logger=logger,
+            context="deploy",
+        )
         
         # Pre-register deployment BEFORE execution (so we have deployment_id for logging)
         # database_service already set above
@@ -438,10 +520,6 @@ def _get_logs_client(namespace: str):
     Args:
         namespace: Kubernetes namespace for the workflow
     """
-    # Setup SDK path using utility
-    
-    from droqflow.api.loki import LokiLogsClient
-    
     loki_url = os.getenv("LOKI_URL", "http://localhost:3100")
     return LokiLogsClient(base_url=loki_url, namespace=namespace)
 
@@ -452,9 +530,6 @@ def _get_health_client(namespace: str):
     Args:
         namespace: Kubernetes namespace for the workflow
     """
-    # Setup SDK path using utility
-    
-    from droqflow.api.k8s import K8sHealthClient
     return K8sHealthClient(namespace=namespace)
 
 
@@ -497,8 +572,6 @@ async def get_runtime_logs(
         # Check if namespace exists first
         namespace_exists = False
         try:
-            from kubernetes import client as k8s_client
-            from droqflow.api.k8s import _load_kube_config
             _load_kube_config()
             core_v1 = k8s_client.CoreV1Api()
             try:
@@ -524,11 +597,7 @@ async def get_runtime_logs(
             "namespace": namespace,
             "logs": {},
         }
-        
-        # Setup SDK path using utility
-        
-        from droqflow.api.interfaces import LogsQuery
-        
+                
         # Get health to know which agents exist - use Kubernetes API directly if namespace exists
         workflow_health = {}
         if namespace_exists:
@@ -785,8 +854,6 @@ async def get_workflow_status_with_logs(
         # Check if namespace exists first - if it doesn't, workflow is definitely stopped
         namespace_exists = False
         try:
-            from kubernetes import client as k8s_client
-            from droqflow.api.k8s import _load_kube_config
             _load_kube_config()
             core_v1 = k8s_client.CoreV1Api()
             try:
@@ -985,11 +1052,6 @@ async def get_workflow_status_with_logs(
         # Add workflow_status if available
         if workflow_status_data:
             result["workflow_status"] = workflow_status_data
-        
-        # Combine health and logs for each agent
-        # Setup SDK path using utility
-        
-        from droqflow.api.interfaces import LogsQuery
         
         for agent_name, agent_health in workflow_health.items():
             agent_data = {
@@ -1848,7 +1910,7 @@ async def get_workflow_logs(
 async def list_docker_images(
     agent_type: Optional[str] = Query(None, description="Filter by agent type (source, compute, sink, operator)"),
     include_existence_check: bool = Query(False, description="Check if images exist locally"),
-    pod_registry: Annotated["DroqPodRegistry", Depends(get_pod_registry)] = Depends(get_pod_registry),
+    pod_registry: DroqPodRegistry = Depends(get_pod_registry),
 ) -> List[Dict[str, Any]]:
     """
     List available Docker images for Droq workflow pods.
@@ -1878,7 +1940,7 @@ async def list_docker_images(
 async def get_docker_image(
     image_name: str,
     tag: str = Query("latest", description="Image tag"),
-    pod_registry: Annotated["DroqPodRegistry", Depends(get_pod_registry)] = Depends(get_pod_registry),
+    pod_registry: DroqPodRegistry = Depends(get_pod_registry),
 ) -> Dict[str, Any]:
     """
     Get details for a specific Droq pod Docker image.
@@ -2049,12 +2111,7 @@ async def stop_workflow(
             
             # Step 1: Use SDK deployer to stop workflow (scale down pods, then delete namespace)
             logger.info(f"[Stop] ========== STEP 1: Stopping Workflow (Scale Down + Cleanup) ==========")
-            try:
-                logger.info(f"[Stop] Setting up SDK path...")
-                
-                logger.info(f"[Stop] Importing SDK deployer...")
-                from droqflow.deploy import DroqWorkflowDeployer
-                
+            try: 
                 # Create deployer instance with namespace only (no artifacts_dir needed for stop/clean)
                 logger.info(f"[Stop] Creating deployer with namespace: {namespace}")
                 deployer = DroqWorkflowDeployer(namespace=namespace)
@@ -2347,9 +2404,6 @@ async def stop_workflow(
         else:
             # Stop workflow: Only scale down deployments (without cleanup) - preserves logs and artifacts
             try:
-                
-                from droqflow.deploy import DroqWorkflowDeployer
-                
                 # Create deployer instance with namespace only (no artifacts_dir needed)
                 logger.info(f"[Stop] Creating deployer with namespace: {namespace}")
                 deployer = DroqWorkflowDeployer(namespace=namespace)
@@ -2511,8 +2565,6 @@ async def start_workflow(
         # We should handle this gracefully by updating the deployment status to STOPPED
         namespace_exists = False
         try:
-            from kubernetes import client as k8s_client
-            from droqflow.api.k8s import _load_kube_config
             _load_kube_config()
             core_v1 = k8s_client.CoreV1Api()
             try:
@@ -2565,11 +2617,7 @@ async def start_workflow(
             logger.warning(f"[Start] Could not check namespace existence: {ns_check_err}")
             # Continue anyway - SDK will handle the error
         
-        # Use SDK deployer to scale up deployments
         try:
-            
-            from droqflow.deploy import DroqWorkflowDeployer
-            
             # Create deployer instance with namespace only (no artifacts_dir needed)
             logger.info(f"[Start] Creating deployer with namespace: {namespace}")
             deployer = DroqWorkflowDeployer(namespace=namespace)
@@ -2731,14 +2779,9 @@ async def clean_workflow(
             "namespace": namespace,
             "deployment_id": str(deployment_id),
             "cleanup": {},
-        }
-        
-        # Step 1: Use SDK deployer to stop and clean namespace
+        }        
         logger.info(f"[Clean] ========== STEP 1: Cleaning Kubernetes Resources ==========")
-        try:
-            
-            from droqflow.deploy import DroqWorkflowDeployer
-            
+        try:   
             # Create deployer instance with namespace only (no artifacts_dir needed)
             logger.info(f"[Clean] Creating deployer with namespace: {namespace}")
             deployer = DroqWorkflowDeployer(namespace=namespace)
@@ -2900,4 +2943,3 @@ async def clean_workflow(
     except Exception as e:
         logger.exception(f"[Clean] ❌ CRITICAL ERROR cleaning workflow: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error cleaning workflow: {str(e)}")
-
