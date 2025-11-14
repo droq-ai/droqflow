@@ -854,6 +854,67 @@ class Component(CustomComponent):
         # Always return True to force executor usage
         return True
 
+    async def _discover_executor_node(self, component_class: str) -> str:
+        """Discover which executor node is responsible for a component class.
+        
+        Queries the registry service to find which node supports the given component.
+        
+        Args:
+            component_class: Name of the component class (e.g., "TextInputComponent")
+            
+        Returns:
+            API URL of the executor node that supports this component
+            
+        Raises:
+            RuntimeError: If component is not found in any node or registry is unavailable
+        """
+        registry_url = os.getenv("REGISTRY_SERVICE_URL", "http://localhost:8002")
+        
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                # Use the new component-to-node mapping endpoint
+                response = await client.get(
+                    f"{registry_url.rstrip('/')}/api/v1/components/{component_class}/node"
+                )
+                response.raise_for_status()
+                node_data = response.json()
+                
+                node_metadata = node_data.get("node", {})
+                api_url = node_metadata.get("api_url")
+                node_id = node_metadata.get("node_id")
+                ip_address = node_metadata.get("ip_address")
+                
+                if api_url:
+                    logger.info(
+                        f"[REGISTRY] Found component '{component_class}' in node '{node_id}' "
+                        f"at {api_url} (IP: {ip_address or 'N/A'})"
+                    )
+                    return api_url
+                else:
+                    error_msg = (
+                        f"Node '{node_id}' supports '{component_class}' but has no API URL"
+                    )
+                    logger.error(f"[REGISTRY] {error_msg}")
+                    raise RuntimeError(error_msg)
+                
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                error_msg = f"Component '{component_class}' not found in any executor node"
+                logger.error(f"[REGISTRY] {error_msg}")
+                raise RuntimeError(error_msg) from e
+            else:
+                error_msg = f"Failed to query registry service at {registry_url}: {e}"
+                logger.error(f"[REGISTRY] {error_msg}")
+                raise RuntimeError(error_msg) from e
+        except httpx.HTTPError as e:
+            error_msg = f"Failed to query registry service at {registry_url}: {e}"
+            logger.error(f"[REGISTRY] {error_msg}")
+            raise RuntimeError(error_msg) from e
+        except Exception as e:
+            error_msg = f"Error discovering executor node for '{component_class}': {e}"
+            logger.error(f"[REGISTRY] {error_msg}")
+            raise RuntimeError(error_msg) from e
+
     async def _execute_via_executor_api(
         self, method_name: str, is_async: bool, timeout: int = 30
     ) -> Any:
@@ -870,13 +931,22 @@ class Component(CustomComponent):
         Raises:
             Exception: If execution fails or executor is unavailable
         """
-        executor_url = os.getenv("LANGFLOW_EXECUTOR_NODE_URL", "http://localhost:8000")
-        if not executor_url:
-            raise ValueError(
-                "LANGFLOW_EXECUTOR_NODE_URL not set. "
-                "All components must execute via executor node. "
-                "Please set LANGFLOW_EXECUTOR_NODE_URL environment variable."
+        # Discover which executor node handles this component
+        component_class_name = self.__class__.__name__
+        try:
+            executor_url = await self._discover_executor_node(component_class_name)
+        except RuntimeError as e:
+            # Fallback to environment variable if registry discovery fails
+            logger.warning(
+                f"[REGISTRY] Registry discovery failed, falling back to LANGFLOW_EXECUTOR_NODE_URL: {e}"
             )
+            executor_url = os.getenv("LANGFLOW_EXECUTOR_NODE_URL", "http://localhost:8000")
+            if not executor_url:
+                raise ValueError(
+                    "Cannot determine executor node. Registry discovery failed and "
+                    "LANGFLOW_EXECUTOR_NODE_URL not set. "
+                    "Please ensure registry service is running or set LANGFLOW_EXECUTOR_NODE_URL."
+                ) from e
 
         # Serialize component state
         component_state = self._serialize_for_executor()
