@@ -931,88 +931,82 @@ class Component(CustomComponent):
                     f"in {execution_time:.3f}s, result type: {result_type}, message_id: {message_id}"
                 )
 
-                # ============================================================================
-                # OLD CODE: In-memory result from executor response (COMMENTED OUT)
-                # ============================================================================
-                # # Deserialize result from executor response
-                # result = result_data.get("result")
-                # # Reconstruct result object if it's a serialized Langflow type
-                # result = self._deserialize_result(result, result_type)
-                # ============================================================================
-
-                # ============================================================================
-                # NEW CODE: Get result from NATS stream (replacing in-memory result)
-                # ============================================================================
-                result = None
-                stream_result_used = False
+                if not component_state.get('stream_topic') or not message_id:
+                    error_msg = (
+                        f"Cannot get result from stream: missing stream_topic or message_id. "
+                        f"stream_topic={component_state.get('stream_topic')}, message_id={message_id}"
+                    )
+                    logger.error(f"[NATS] {error_msg}")
+                    raise RuntimeError(error_msg)
                 
-                # Consume the exact message from NATS stream and use its result
+                logger.info(f"[NATS] Consuming result from stream - message ID {message_id} from topic: {component_state.get('stream_topic')}")
+                
                 try:
-                    # Only consume if we have a stream_topic and message_id
-                    if component_state.get('stream_topic') and message_id:
-                        logger.info(f"[NATS] Consuming result from stream - message ID {message_id} from topic: {component_state.get('stream_topic')}")
-                        # Use a short timeout to avoid blocking execution
-                        consumed = await self.consume_stream_messages(
-                            topic=component_state.get('stream_topic'),
-                            timeout=3.0,
-                            max_messages=10,  # Consume multiple to find the matching message
-                            message_id=message_id  # Filter by message ID
+                    # Consume the exact message by message_id
+                    consumed = await self.consume_stream_messages(
+                        topic=component_state.get('stream_topic'),
+                        timeout=5.0,  # Increased timeout for reliability
+                        max_messages=20,  # Consume more messages to find the matching one
+                        message_id=message_id  # Filter by message ID
+                    )
+                    
+                    if not consumed:
+                        error_msg = f"No messages consumed from topic {component_state.get('stream_topic')} (timeout or no messages available)"
+                        logger.error(f"[NATS] {error_msg}")
+                        raise RuntimeError(error_msg)
+                    
+                    # Find the exact message matching our message_id
+                    matching_messages = [
+                        msg for msg in consumed 
+                        if msg.get('message_id') == message_id
+                    ]
+                    
+                    if not matching_messages:
+                        error_msg = (
+                            f"Message with ID {message_id} not found in consumed messages "
+                            f"(found {len(consumed)} messages total from topic {component_state.get('stream_topic')})"
                         )
-                        if consumed:
-                            # Find the exact message matching our message_id
-                            matching_messages = [
-                                msg for msg in consumed 
-                                if msg.get('message_id') == message_id
-                            ]
-                            
-                            if matching_messages:
-                                exact_msg = matching_messages[0]  # Get the exact matching message
-                                logger.info(f"[NATS] ✅ Found exact matching message with ID {message_id} from NATS stream")
-                                
-                                # Extract result from consumed message
-                                consumed_result = exact_msg.get('result')
-                                consumed_result_type = exact_msg.get('result_type', result_type)
-                                
-                                if consumed_result is not None:
-                                    # Deserialize the result from stream (same as we did for in-memory)
-                                    result = self._deserialize_result(consumed_result, consumed_result_type)
-                                    stream_result_used = True
-                                    logger.info(f"[NATS] ✅ Using result from NATS stream (type: {consumed_result_type})")
-                                    
-                                    # Log metadata comparison for verification
-                                    consumed_component_id = exact_msg.get('component_id')
-                                    consumed_component_class = exact_msg.get('component_class')
-                                    consumed_execution_time = exact_msg.get('execution_time', 0)
-                                    
-                                    logger.info(
-                                        f"[NATS STREAM RESULT] Result consumed from stream:\n"
-                                        f"  Message ID: {exact_msg.get('message_id')}\n"
-                                        f"  Component ID: {consumed_component_id}\n"
-                                        f"  Component Class: {consumed_component_class}\n"
-                                        f"  Result Type: {consumed_result_type}\n"
-                                        f"  Execution Time: {consumed_execution_time:.3f}s"
-                                    )
-                                else:
-                                    logger.warning(f"[NATS] ⚠️  Consumed message has no result field, falling back to in-memory result")
-                            else:
-                                logger.warning(f"[NATS] ⚠️  Message with ID {message_id} not found in consumed messages (found {len(consumed)} messages total), falling back to in-memory result")
-                        else:
-                            logger.warning(f"[NATS] ⚠️  No messages consumed from topic, falling back to in-memory result")
-                    elif not message_id:
-                        logger.debug(f"[NATS] No message_id available, falling back to in-memory result")
+                        logger.error(f"[NATS] {error_msg}")
+                        raise RuntimeError(error_msg)
+                    
+                    exact_msg = matching_messages[0]  # Get the exact matching message
+                    logger.info(f"[NATS] ✅ Found exact matching message with ID {message_id} from NATS stream")
+                    
+                    # Extract result from consumed message
+                    consumed_result = exact_msg.get('result')
+                    consumed_result_type = exact_msg.get('result_type', result_type)
+                    
+                    if consumed_result is None:
+                        error_msg = f"Consumed message has no result field (message_id: {message_id})"
+                        logger.error(f"[NATS] {error_msg}")
+                        raise RuntimeError(error_msg)
+                    
+                    # Deserialize the result from stream (same as we did for in-memory)
+                    result = self._deserialize_result(consumed_result, consumed_result_type)
+                    logger.info(f"[NATS] ✅ Using result from NATS stream (type: {consumed_result_type})")
+                    
+                    # Log metadata for verification
+                    consumed_component_id = exact_msg.get('component_id')
+                    consumed_component_class = exact_msg.get('component_class')
+                    consumed_execution_time = exact_msg.get('execution_time', 0)
+                    
+                    logger.info(
+                        f"[NATS STREAM RESULT] Result consumed from stream:\n"
+                        f"  Message ID: {exact_msg.get('message_id')}\n"
+                        f"  Component ID: {consumed_component_id}\n"
+                        f"  Component Class: {consumed_component_class}\n"
+                        f"  Result Type: {consumed_result_type}\n"
+                        f"  Execution Time: {consumed_execution_time:.3f}s"
+                    )
+                    
+                except RuntimeError:
+                    # Re-raise RuntimeErrors (these are our intentional failures)
+                    raise
                 except Exception as e:
-                    # Non-critical: log but don't fail execution, fall back to in-memory
-                    logger.warning(f"[NATS] Failed to consume result from stream (non-critical): {e}, falling back to in-memory result")
-                
-                # ============================================================================
-                # FALLBACK: Use in-memory result if stream consumption failed
-                # ============================================================================
-                if not stream_result_used:
-                    logger.info(f"[NATS] Using in-memory result as fallback (stream result not available)")
-                    # Deserialize result from executor response (fallback)
-                    result = result_data.get("result")
-                    # Reconstruct result object if it's a serialized Langflow type
-                    result = self._deserialize_result(result, result_type)
+                    # Any other exception is unexpected - fail the execution
+                    error_msg = f"Failed to consume result from NATS stream: {e}"
+                    logger.error(f"[NATS] {error_msg}", exc_info=True)
+                    raise RuntimeError(error_msg) from e
                 
                 return result
 
