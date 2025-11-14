@@ -10,6 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from lfx.custom import Component
 from lfx.inputs import SortableListInput
 from lfx.io import DropdownInput, HandleInput, SecretStrInput, StrInput
+from lfx.log.logger import logger
 from lfx.schema import Data, DataFrame, Message
 from lfx.services.deps import get_settings_service, get_storage_service, session_scope
 from lfx.template.field.base import Output
@@ -275,30 +276,52 @@ class SaveToFileComponent(Component):
         return Path(f"{path}.{fmt}").expanduser() if file_extension != fmt else path
 
     async def _upload_file(self, file_path: Path) -> None:
-        """Upload the saved file using the upload_user_file service."""
-        from langflow.api.v2.files import upload_user_file
-        from langflow.services.database.models.user.crud import get_user_by_id
-
+        """Upload the saved file using the upload_user_file service.
+        
+        If running in executor node (no backend access), skip upload and just save locally.
+        
+        TODO: This needs to be changed - executor nodes should be able to upload files
+        to backend storage (S3/GDrive/etc.) without requiring full backend dependencies.
+        Options:
+        1. Make storage service available in executor nodes
+        2. Have executor node call backend API to upload file
+        3. Use NATS/streaming to send file to backend for upload
+        """
         # Ensure the file exists
         if not file_path.exists():
             msg = f"File not found: {file_path}"
             raise FileNotFoundError(msg)
 
-        # Upload the file
-        with file_path.open("rb") as f:
-            async with session_scope() as db:
-                if not self.user_id:
-                    msg = "User ID is required for file saving."
-                    raise ValueError(msg)
-                current_user = await get_user_by_id(db, self.user_id)
+        # Try to upload to backend, but skip if running in executor node
+        try:
+            from langflow.api.v2.files import upload_user_file
+            from langflow.services.database.models.user.crud import get_user_by_id
+            from langflow.services.deps import session_scope, get_storage_service, get_settings_service
+            from fastapi import UploadFile
+        except ImportError:
+            # Running in executor node - skip upload, file is already saved locally
+            logger.debug(f"[EXECUTOR] Skipping file upload (executor node), file saved at: {file_path}")
+            return
 
-                await upload_user_file(
-                    file=UploadFile(filename=file_path.name, file=f, size=file_path.stat().st_size),
-                    session=db,
-                    current_user=current_user,
-                    storage_service=get_storage_service(),
-                    settings_service=get_settings_service(),
-                )
+        # Upload the file to backend storage
+        try:
+            with file_path.open("rb") as f:
+                async with session_scope() as db:
+                    if not self.user_id:
+                        msg = "User ID is required for file saving."
+                        raise ValueError(msg)
+                    current_user = await get_user_by_id(db, self.user_id)
+
+                    await upload_user_file(
+                        file=UploadFile(filename=file_path.name, file=f, size=file_path.stat().st_size),
+                        session=db,
+                        current_user=current_user,
+                        storage_service=get_storage_service(),
+                        settings_service=get_settings_service(),
+                    )
+        except Exception as e:
+            # If upload fails, log but don't fail - file is already saved locally
+            logger.warning(f"Failed to upload file to backend storage: {e}. File saved locally at: {file_path}")
 
     def _save_dataframe(self, dataframe: DataFrame, path: Path, fmt: str) -> str:
         """Save a DataFrame to the specified file format."""

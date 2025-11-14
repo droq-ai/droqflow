@@ -55,8 +55,12 @@ export LANGFLOW_SKIP_AUTH_AUTO_LOGIN="${LANGFLOW_SKIP_AUTH_AUTO_LOGIN:-true}"
 export LANGFLOW_CONFIG_DIR="${LANGFLOW_CONFIG_DIR:-./langflow-data}"
 export LOKI_URL="${LOKI_URL:-http://localhost:30310}"
 export DROQ_NAMESPACE="${DROQ_NAMESPACE:-droq-workflow}"
+export LANGFLOW_LOG_LEVEL="${LANGFLOW_LOG_LEVEL:-debug}"
+export LANGFLOW_PRETTY_LOGS="${LANGFLOW_PRETTY_LOGS:-true}"
+export LANGFLOW_EXECUTOR_NODE_URL="${LANGFLOW_EXECUTOR_NODE_URL:-http://localhost:8000}"
 
 echo "Using database: $LANGFLOW_DATABASE_URL"
+echo "Using executor node: $LANGFLOW_EXECUTOR_NODE_URL"
 echo ""
 
 # Kill any existing process on port 7860
