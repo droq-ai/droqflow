@@ -650,6 +650,89 @@ class Graph:
                 user_id=self.user_id,
                 session_id=self.session_id,
             )
+        
+        # Initialize NATS topics for all components in the workflow
+        await self._initialize_nats_topics()
+
+    async def _initialize_nats_topics(self) -> None:
+        """Initialize NATS topics for all components in the workflow at startup.
+        
+        This calls the Droq Stream Service API to initialize topics, ensuring they are
+        ready before components execute, allowing messages to be consumed properly.
+        """
+        if not self.user_id or not self.flow_id:
+            logger.debug("[STREAM] Skipping topic initialization: missing user_id or flow_id")
+            return
+        
+        try:
+            import httpx
+            import os
+            
+            # Get Stream Service URL from environment
+            stream_service_url = os.getenv("STREAM_SERVICE_URL", "http://localhost:8001")
+            
+            # Collect component IDs
+            component_ids = [vertex.id for vertex in self.vertices if hasattr(vertex, "id") and vertex.id]
+            
+            if not component_ids:
+                logger.debug("[STREAM] No components to initialize topics for")
+                return
+            
+            logger.info(
+                f"[STREAM] Initializing topics for workflow {self.flow_id} "
+                f"with {len(component_ids)} components via Droq Stream Service at {stream_service_url}"
+            )
+            
+            # Call Stream Service API
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    response = await client.post(
+                        f"{stream_service_url.rstrip('/')}/api/v1/topics/initialize",
+                        json={
+                            "user_id": self.user_id,
+                            "flow_id": self.flow_id,
+                            "component_ids": component_ids,
+                        },
+                    )
+                    response.raise_for_status()
+                    result = response.json()
+                    
+                    if result.get("success"):
+                        topics_initialized = result.get("topics_initialized", 0)
+                        total_components = len(component_ids)
+                        logger.info(
+                            f"[STREAM] Successfully initialized {topics_initialized}/{total_components} "
+                            f"topics for workflow {self.flow_id}"
+                        )
+                        if topics_initialized < total_components:
+                            logger.warning(
+                                f"[STREAM] Some topics failed to initialize: "
+                                f"{total_components - topics_initialized} components did not get topics"
+                            )
+                    else:
+                        error_msg = result.get("error", "Unknown error")
+                        logger.warning(
+                            f"[STREAM] Topic initialization failed for workflow {self.flow_id}: {error_msg}"
+                        )
+            except httpx.HTTPError as e:
+                logger.warning(
+                    f"[STREAM] HTTP error calling Stream Service at {stream_service_url}: {e}. "
+                    f"Topics may not be initialized. Workflow will continue."
+                )
+            except httpx.TimeoutException:
+                logger.warning(
+                    f"[STREAM] Timeout calling Stream Service at {stream_service_url}. "
+                    f"Topics may not be initialized. Workflow will continue."
+                )
+                    
+        except ImportError:
+            logger.debug("[STREAM] httpx not installed, skipping topic initialization")
+        except Exception as e:
+            # Non-critical: log but don't fail workflow execution
+            logger.warning(
+                f"[STREAM] Failed to initialize topics via Droq Stream Service (non-critical): {e}. "
+                f"Workflow will continue without topic initialization."
+            )
 
     def _end_all_traces_async(self, outputs: dict[str, Any] | None = None, error: Exception | None = None) -> None:
         task = asyncio.create_task(self.end_all_traces(outputs, error))
