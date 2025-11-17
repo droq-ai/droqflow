@@ -36,6 +36,7 @@ from lfx.helpers.custom import format_type
 from lfx.memory import astore_message, aupdate_messages, delete_message
 from lfx.schema.artifact import get_artifact_type, post_process_raw
 from lfx.schema.data import Data
+from lfx.schema.dataframe import DataFrame
 from lfx.schema.log import Log
 from lfx.schema.message import ErrorMessage, Message
 from lfx.schema.properties import Source
@@ -55,7 +56,6 @@ if TYPE_CHECKING:
     from lfx.graph.edge.schema import EdgeData
     from lfx.graph.vertex.base import Vertex
     from lfx.inputs.inputs import InputTypes
-    from lfx.schema.dataframe import DataFrame
     from lfx.schema.log import LoggableType
 
 
@@ -73,6 +73,64 @@ def get_component_toolkit():
 
 BACKWARDS_COMPATIBLE_ATTRIBUTES = ["user_id", "vertex", "tracing_service"]
 CONFIG_ATTRIBUTES = ["_display_name", "_description", "_icon", "_name", "_metadata"]
+
+EXECUTOR_METADATA_CACHE: dict[str, dict[str, Any] | None] = {}
+
+
+def _get_registry_service_url() -> str:
+    return os.getenv("REGISTRY_SERVICE_URL", "http://localhost:8002")
+
+
+def get_local_node_id() -> str:
+    return os.getenv("CURRENT_NODE_ID", "langflow-executor-node")
+
+
+def _fetch_executor_node_metadata(component_class: str) -> dict[str, Any] | None:
+    """Query registry service for metadata describing which node owns a component."""
+    if component_class in EXECUTOR_METADATA_CACHE:
+        return EXECUTOR_METADATA_CACHE[component_class]
+
+    registry_url = _get_registry_service_url()
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            response = client.get(
+                f"{registry_url.rstrip('/')}/api/v1/components/{component_class}/node"
+            )
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            logger.warning(
+                "Registry lookup failed for %s: %s", component_class, exc
+            )
+        EXECUTOR_METADATA_CACHE[component_class] = None
+        return None
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "Could not reach registry service at %s: %s", registry_url, exc
+        )
+        EXECUTOR_METADATA_CACHE[component_class] = None
+        return None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Unexpected error querying registry for %s: %s", component_class, exc
+        )
+        EXECUTOR_METADATA_CACHE[component_class] = None
+        return None
+
+    node = payload.get("node") or {}
+    components_map = payload.get("components") or {}
+    module_path = payload.get("module_path") or components_map.get(component_class)
+
+    metadata = {
+        "node_id": node.get("node_id"),
+        "api_url": node.get("api_url"),
+        "deployment_location": node.get("deployment_location"),
+        "registry_url": registry_url,
+        "module_path": module_path,
+    }
+    EXECUTOR_METADATA_CACHE[component_class] = metadata
+    return metadata
 
 
 class PlaceholderGraph(NamedTuple):
@@ -125,6 +183,7 @@ class Component(CustomComponent):
         self._components: list[Component] = []
         self._event_manager: EventManager | None = None
         self._state_model = None
+        self._executor_node_metadata: dict[str, Any] | None = None
 
         # Process input kwargs
         inputs = {}
@@ -381,6 +440,14 @@ class Component(CustomComponent):
         memo[id(self)] = new_component
         return new_component
 
+    def get_executor_node_metadata(self) -> dict[str, Any] | None:
+        """Return cached registry metadata for the executor node that owns this component."""
+        if self._executor_node_metadata is not None:
+            return self._executor_node_metadata
+        metadata = _fetch_executor_node_metadata(self.__class__.__name__)
+        self._executor_node_metadata = metadata
+        return metadata
+
     def _deserialize_result(self, result: Any, result_type: str) -> Any:
         """Deserialize result from executor, reconstructing Langflow types.
         
@@ -457,6 +524,31 @@ class Component(CustomComponent):
         
         return result
 
+    def _build_stream_topic(self) -> str | None:
+        """Construct the NATS subject for this component instance."""
+        user_id = getattr(self, "user_id", None) or getattr(self, "_user_id", None)
+        flow_id = None
+        if hasattr(self, "_vertex") and self._vertex and hasattr(self._vertex, "graph"):
+            flow_id = self._vertex.graph.flow_id
+        elif hasattr(self, "graph") and self.graph:
+            flow_id = self.graph.flow_id
+        elif hasattr(self, "_flow_id"):
+            flow_id = self._flow_id
+
+        if not user_id or not flow_id:
+            logger.debug(
+                "[STREAM] Cannot build stream_topic: user_id=%s flow_id=%s component=%s",
+                user_id,
+                flow_id,
+                self.display_name,
+            )
+            return None
+
+        component_id = self.get_id()
+        topic = f"droq.local.public.{user_id}.{flow_id}.{component_id}.out"
+        logger.debug("[STREAM] Built stream_topic: %s for %s", topic, self.display_name)
+        return topic
+
     def _serialize_value(self, value: Any) -> Any:
         """Recursively serialize a value, handling non-serializable objects.
         
@@ -498,6 +590,39 @@ class Component(CustomComponent):
         if isinstance(value, (list, tuple)):
             return [self._serialize_value(item) for item in value]
         
+        # Handle LangChain Tool objects - explicitly preserve metadata including _component_state
+        from langchain_core.tools import BaseTool
+        if isinstance(value, BaseTool):
+            try:
+                tool_dict = {}
+                # Get base tool attributes
+                if hasattr(value, "model_dump"):
+                    tool_dict = value.model_dump()
+                elif hasattr(value, "dict"):
+                    tool_dict = value.dict()
+                else:
+                    tool_dict = {
+                        "name": getattr(value, "name", ""),
+                        "description": getattr(value, "description", ""),
+                    }
+                
+                # CRITICAL: Explicitly include metadata (model_dump might not include it)
+                if hasattr(value, "metadata") and value.metadata:
+                    tool_dict["metadata"] = self._serialize_value(value.metadata)
+                else:
+                    tool_dict["metadata"] = {}
+                
+                # Recursively serialize all values
+                return {k: self._serialize_value(v) for k, v in tool_dict.items()}
+            except Exception as exc:
+                logger.warning(f"Failed to serialize tool '{getattr(value, 'name', 'unknown')}': {exc}")
+                # Fallback: return minimal representation with metadata
+                return {
+                    "name": getattr(value, "name", ""),
+                    "description": getattr(value, "description", ""),
+                    "metadata": self._serialize_value(getattr(value, "metadata", {})),
+                }
+        
         # Handle objects with model_dump (Pydantic models)
         if hasattr(value, "model_dump"):
             try:
@@ -522,11 +647,29 @@ class Component(CustomComponent):
                 class_name = value.__class__.__name__
                 if any(skip in class_name for skip in ["Vertex", "Graph", "Edge", "EventManager"]):
                     return None
+                # For BaseTool objects, include metadata even if it starts with _
+                from langchain_core.tools import BaseTool
+                if isinstance(value, BaseTool):
+                    # Include metadata explicitly
+                    result = {k: self._serialize_value(v) for k, v in value.__dict__.items() if not k.startswith("_")}
+                    if hasattr(value, "metadata") and value.metadata:
+                        result["metadata"] = self._serialize_value(value.metadata)
+                    return result
                 return {k: self._serialize_value(v) for k, v in value.__dict__.items() if not k.startswith("_")}
             except Exception:
                 pass
         
         # Fallback: convert to string representation
+        # BUT: Don't convert BaseTool to string - it should have been handled above
+        from langchain_core.tools import BaseTool
+        if isinstance(value, BaseTool):
+            # Last resort: return minimal dict with metadata
+            return {
+                "name": getattr(value, "name", ""),
+                "description": getattr(value, "description", ""),
+                "metadata": self._serialize_value(getattr(value, "metadata", {})),
+            }
+        
         try:
             return str(value)
         except Exception:
@@ -787,7 +930,119 @@ class Component(CustomComponent):
         )
 
         # Serialize parameters and config, handling non-serializable objects
-        serialized_parameters = self._serialize_value(self._parameters)
+        # Collect parameters from multiple sources:
+        # 1. self._parameters (initial parameters from __init__)
+        # 2. Component attributes (set via set_attributes() or direct assignment)
+        # 3. self._attributes (stored attributes)
+        all_parameters = {}
+        
+        # Start with _parameters
+        all_parameters.update(self._parameters or {})
+        
+        # Add values from component attributes (these are the actual configured values)
+        for input_name in self._inputs.keys():
+            if hasattr(self, input_name):
+                attr_value = getattr(self, input_name)
+                # Only include if it's not None and not UNDEFINED
+                # Handle DataFrame specially to avoid "ambiguous truth value" error
+                if attr_value is not None:
+                    try:
+                        # For DataFrame, check if it's not UNDEFINED using a safe comparison
+                        if isinstance(attr_value, DataFrame):
+                            # DataFrames should be serialized if they exist
+                            all_parameters[input_name] = attr_value
+                        elif attr_value != UNDEFINED:
+                            all_parameters[input_name] = attr_value
+                    except (ValueError, TypeError):
+                        # If comparison fails (e.g., DataFrame comparison), skip it
+                        # DataFrames and other complex types will be handled by _serialize_value
+                        pass
+        
+        # Also check _attributes dict
+        if hasattr(self, "_attributes") and self._attributes:
+            # Check if _attributes is a dict (not a DataFrame or other type)
+            if isinstance(self._attributes, dict):
+                for key, value in self._attributes.items():
+                    if value is not None:
+                        try:
+                            # Handle DataFrame specially
+                            if isinstance(value, DataFrame):
+                                all_parameters[key] = value
+                            elif value != UNDEFINED:
+                                all_parameters[key] = value
+                        except (ValueError, TypeError):
+                            # If comparison fails, skip it
+                            pass
+        
+                # Log what we're serializing
+                param_keys = list(all_parameters.keys()) if all_parameters else []
+                component_name = self.__class__.__name__
+                logger.info(
+                    f"[SERIALIZE] Component {component_name} has {len(all_parameters)} parameters: {param_keys}"
+                )
+                # Log parameter values - INCLUDING ACTUAL API KEY VALUES FOR DEBUGGING
+                if all_parameters:
+                    param_preview = {}
+                    for key, value in all_parameters.items():
+                        if "key" in key.lower() or "secret" in key.lower() or "password" in key.lower():
+                            # PRINT ACTUAL VALUE FOR DEBUGGING
+                            param_preview[key] = f"VALUE={repr(value)}" if value else "MISSING/None"
+                            print(f"[SERIALIZE] 🔑 Component={component_name} {key} = {repr(value)}", flush=True)
+                            logger.info(f"[SERIALIZE] 🔑 Component={component_name} {key} = {repr(value)}")
+                            # SPECIAL LOGGING FOR AgentQL API KEY
+                            if component_name == "AgentQL" and key == "api_key":
+                                print(f"[SERIALIZE] 🎯 AgentQL API KEY FOUND: {repr(value)}", flush=True)
+                                logger.info(f"[SERIALIZE] 🎯 AgentQL API KEY FOUND: {repr(value)}")
+                        else:
+                            param_preview[key] = str(value)[:50] if value is not None else "None"
+                    logger.info(
+                        f"[SERIALIZE] Component {component_name} parameter values: {param_preview}"
+                    )
+        # DEBUG: Check if tools parameter exists and log its structure
+        if "tools" in all_parameters:
+            tools_value = all_parameters["tools"]
+            print(f"[SERIALIZE] 🔧 TOOLS PARAMETER TYPE: {type(tools_value)}", flush=True)
+            print(f"[SERIALIZE] 🔧 TOOLS PARAMETER VALUE: {repr(tools_value)[:500]}", flush=True)
+            logger.info(f"[SERIALIZE] 🔧 TOOLS PARAMETER TYPE: {type(tools_value)}")
+            logger.info(f"[SERIALIZE] 🔧 TOOLS PARAMETER VALUE: {repr(tools_value)[:500]}")
+            if isinstance(tools_value, list) and len(tools_value) > 0:
+                first_tool = tools_value[0]
+                print(f"[SERIALIZE] 🔧 FIRST TOOL TYPE: {type(first_tool)}", flush=True)
+                print(f"[SERIALIZE] 🔧 FIRST TOOL: {repr(first_tool)[:500]}", flush=True)
+                if hasattr(first_tool, "metadata"):
+                    print(f"[SERIALIZE] 🔧 FIRST TOOL METADATA: {first_tool.metadata}", flush=True)
+                    logger.info(f"[SERIALIZE] 🔧 FIRST TOOL METADATA: {first_tool.metadata}")
+                    if first_tool.metadata and "_component_state" in first_tool.metadata:
+                        comp_state = first_tool.metadata["_component_state"]
+                        params = comp_state.get("parameters", {}) if isinstance(comp_state, dict) else {}
+                        api_key_val = params.get("api_key") if isinstance(params, dict) else None
+                        print(f"[SERIALIZE] 🔧 FIRST TOOL _component_state['parameters']['api_key'] = {repr(api_key_val)}", flush=True)
+                        logger.info(f"[SERIALIZE] 🔧 FIRST TOOL _component_state['parameters']['api_key'] = {repr(api_key_val)}")
+        
+        serialized_parameters = self._serialize_value(all_parameters)
+        if not serialized_parameters:
+            logger.warning(
+                f"[SERIALIZE] Component {self.__class__.__name__} serialized_parameters is EMPTY - this may cause remote execution failures!"
+            )
+        
+        # DEBUG: Check serialized tools parameter
+        if "tools" in serialized_parameters:
+            serialized_tools = serialized_parameters["tools"]
+            print(f"[SERIALIZE] 🔧 SERIALIZED TOOLS TYPE: {type(serialized_tools)}", flush=True)
+            print(f"[SERIALIZE] 🔧 SERIALIZED TOOLS VALUE: {repr(serialized_tools)[:500]}", flush=True)
+            logger.info(f"[SERIALIZE] 🔧 SERIALIZED TOOLS TYPE: {type(serialized_tools)}")
+            logger.info(f"[SERIALIZE] 🔧 SERIALIZED TOOLS VALUE: {repr(serialized_tools)[:500]}")
+            if isinstance(serialized_tools, list) and len(serialized_tools) > 0:
+                first_serialized_tool = serialized_tools[0]
+                if isinstance(first_serialized_tool, dict) and "metadata" in first_serialized_tool:
+                    tool_metadata = first_serialized_tool["metadata"]
+                    if isinstance(tool_metadata, dict) and "_component_state" in tool_metadata:
+                        comp_state = tool_metadata["_component_state"]
+                        if isinstance(comp_state, dict) and "parameters" in comp_state:
+                            params = comp_state["parameters"]
+                            api_key_val = params.get("api_key") if isinstance(params, dict) else None
+                            print(f"[SERIALIZE] 🔧 SERIALIZED TOOL _component_state['parameters']['api_key'] = {repr(api_key_val)}", flush=True)
+                            logger.info(f"[SERIALIZE] 🔧 SERIALIZED TOOL _component_state['parameters']['api_key'] = {repr(api_key_val)}")
         serialized_config = self._serialize_value({
             k: v
             for k, v in self.__config.items()
@@ -807,26 +1062,7 @@ class Component(CustomComponent):
             except Exception as e:
                 logger.debug(f"[SERIALIZE] Could not serialize input {input_name}: {e}")
         
-        # Build NATS stream topic: droq.local.public.userid.workflowid.component.out
-        stream_topic = None
-        user_id = getattr(self, "user_id", None) or getattr(self, "_user_id", None)
-        flow_id = None
-        if hasattr(self, "_vertex") and self._vertex and hasattr(self._vertex, "graph"):
-            flow_id = self._vertex.graph.flow_id
-        elif hasattr(self, "graph") and self.graph:
-            flow_id = self.graph.flow_id
-        elif hasattr(self, "_flow_id"):
-            flow_id = self._flow_id
-        
-        if user_id and flow_id:
-            component_id = self.get_id()
-            stream_topic = f"droq.local.public.{user_id}.{flow_id}.{component_id}.out"
-            logger.debug(f"[STREAM] Built stream_topic: {stream_topic} for component {self.display_name}")
-        else:
-            logger.debug(
-                f"[STREAM] Cannot build stream_topic: user_id={user_id}, flow_id={flow_id} "
-                f"for component {self.display_name}"
-            )
+        stream_topic = self._build_stream_topic()
         
         return {
             "component_class": component_class_name,
@@ -986,6 +1222,8 @@ class Component(CustomComponent):
                 )
                 response.raise_for_status()
                 result_data = response.json()
+                http_result = result_data.get("result")
+                http_result_type = result_data.get("result_type", "Unknown")
 
                 if not result_data.get("success", False):
                     error_msg = result_data.get("error", "Unknown error")
@@ -1002,6 +1240,12 @@ class Component(CustomComponent):
                 )
 
                 if not component_state.get('stream_topic') or not message_id:
+                    if http_result is not None:
+                        logger.warning(
+                            "[NATS] Missing stream metadata; falling back to executor HTTP result (message_id=%s)",
+                            message_id,
+                        )
+                        return self._deserialize_result(http_result, http_result_type)
                     error_msg = (
                         f"Cannot get result from stream: missing stream_topic or message_id. "
                         f"stream_topic={component_state.get('stream_topic')}, message_id={message_id}"
@@ -1012,15 +1256,27 @@ class Component(CustomComponent):
                 logger.info(f"[NATS] Consuming result from stream - message ID {message_id} from topic: {component_state.get('stream_topic')}")
                 
                 try:
+                    # Calculate NATS consumption timeout based on overall timeout
+                    # Reserve time for HTTP request + execution, but ensure we wait long enough
+                    # For long-running operations like AgentQL (30+ seconds), we need a longer NATS timeout
+                    nats_timeout = max(timeout - 5.0, 60.0)  # At least 60 seconds, or timeout - 5 seconds buffer
+                    logger.info(f"[NATS] Using NATS consumption timeout: {nats_timeout}s (overall timeout: {timeout}s)")
+                    
                     # Consume the exact message by message_id
                     consumed = await self.consume_stream_messages(
                         topic=component_state.get('stream_topic'),
-                        timeout=5.0,  # Increased timeout for reliability
+                        timeout=nats_timeout,  # Use calculated timeout based on overall timeout
                         max_messages=20,  # Consume more messages to find the matching one
                         message_id=message_id  # Filter by message ID
                     )
                     
                     if not consumed:
+                        if http_result is not None:
+                            logger.warning(
+                                "[NATS] No messages consumed for %s; using HTTP result instead.",
+                                message_id,
+                            )
+                            return self._deserialize_result(http_result, http_result_type)
                         error_msg = f"No messages consumed from topic {component_state.get('stream_topic')} (timeout or no messages available)"
                         logger.error(f"[NATS] {error_msg}")
                         raise RuntimeError(error_msg)
@@ -1032,6 +1288,12 @@ class Component(CustomComponent):
                     ]
                     
                     if not matching_messages:
+                        if http_result is not None:
+                            logger.warning(
+                                "[NATS] Messages received but none matched %s; using HTTP result.",
+                                message_id,
+                            )
+                            return self._deserialize_result(http_result, http_result_type)
                         error_msg = (
                             f"Message with ID {message_id} not found in consumed messages "
                             f"(found {len(consumed)} messages total from topic {component_state.get('stream_topic')})"
@@ -1047,6 +1309,12 @@ class Component(CustomComponent):
                     consumed_result_type = exact_msg.get('result_type', result_type)
                     
                     if consumed_result is None:
+                        if http_result is not None:
+                            logger.warning(
+                                "[NATS] Consumed message missing result for %s; using HTTP fallback.",
+                                message_id,
+                            )
+                            return self._deserialize_result(http_result, http_result_type)
                         error_msg = f"Consumed message has no result field (message_id: {message_id})"
                         logger.error(f"[NATS] {error_msg}")
                         raise RuntimeError(error_msg)
@@ -1943,8 +2211,17 @@ class Component(CustomComponent):
             logger.info(
                 f"[EXECUTOR] Routing execution to executor node for method '{output.method}'"
             )
+            # Use a longer timeout for remote executor calls (AgentQL can take 30+ seconds)
+            # Default to 120 seconds, but allow component-specific timeouts
+            executor_timeout = getattr(self, "timeout", 120)
+            if isinstance(executor_timeout, (int, float)) and executor_timeout > 0:
+                # Use component timeout + buffer, but minimum 60 seconds
+                timeout_seconds = max(int(executor_timeout) + 30, 60)
+            else:
+                timeout_seconds = 120  # Default 2 minutes for long-running operations
+            
             result = await self._execute_via_executor_api(
-                method_name=output.method, is_async=is_async, timeout=30
+                method_name=output.method, is_async=is_async, timeout=timeout_seconds
             )
             # Local execution commented out - all components execute via executor
             # result = await method() if is_async else await asyncio.to_thread(method)
@@ -2648,8 +2925,8 @@ class Component(CustomComponent):
         logger.info(f"[NATS] Consuming messages from topic: {topic}")
         
         try:
-            import nats
-            from nats.js import JetStreamContext
+            import nats  # type: ignore[import-not-found]
+            from nats.js import JetStreamContext  # type: ignore[import-not-found]
         except ImportError:
             logger.warning("[NATS] nats-py not installed, cannot consume messages")
             return []

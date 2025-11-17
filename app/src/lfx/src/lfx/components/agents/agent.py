@@ -1,7 +1,12 @@
+import asyncio
 import json
+import os
 import re
+import uuid
+from typing import Any
 
-from langchain_core.tools import StructuredTool, Tool
+import httpx
+from langchain_core.tools import StructuredTool, Tool, ToolException
 from pydantic import ValidationError
 
 from lfx.base.agents.agent import LCToolsAgentComponent
@@ -17,7 +22,7 @@ from lfx.base.models.model_utils import get_model_name
 from lfx.components.helpers.current_date import CurrentDateComponent
 from lfx.components.helpers.memory import MemoryComponent
 from lfx.components.langchain_utilities.tool_calling import ToolCallingAgentComponent
-from lfx.custom.custom_component.component import get_component_toolkit
+from lfx.custom.custom_component.component import get_component_toolkit, get_local_node_id
 from lfx.custom.utils import update_component_build_config
 from lfx.helpers.base_model import build_model_from_schema
 from lfx.inputs.inputs import BoolInput
@@ -199,6 +204,7 @@ class AgentComponent(ToolCallingAgentComponent):
                 msg = "CurrentDateComponent must be converted to a StructuredTool"
                 raise TypeError(msg)
             self.tools.append(current_date_tool)
+        self.tools = self._prepare_remote_tools(self.tools or [])
         return llm_model, self.chat_history, self.tools
 
     async def message_response(self) -> Message:
@@ -607,3 +613,173 @@ class AgentComponent(ToolCallingAgentComponent):
         if hasattr(self, "tools_metadata"):
             tools = component_toolkit(component=self, metadata=self.tools_metadata).update_tools_metadata(tools=tools)
         return tools
+
+    def _prepare_remote_tools(self, tools: list[Tool]) -> list[Tool]:
+        if not tools:
+            return tools
+        wrapped: list[Tool] = []
+        for tool in tools:
+            wrapped.append(self._maybe_wrap_remote_tool(tool))
+        return wrapped
+
+    def _maybe_wrap_remote_tool(self, tool: Tool) -> Tool:
+        metadata = getattr(tool, "metadata", {}) or {}
+        if metadata.get("_remote_proxy"):
+            return tool
+
+        executor_meta = metadata.get("executor_node")
+        if not executor_meta or not isinstance(tool, StructuredTool):
+            return tool
+
+        node_id = executor_meta.get("node_id")
+        if not node_id or node_id == get_local_node_id():
+            return tool
+
+        component = metadata.get("_component_ref")
+        method_name = metadata.get("_component_method")
+        if component is None or method_name is None:
+            logger.warning(
+                "Remote tool '%s' missing component metadata; defaulting to local execution.",
+                tool.name,
+            )
+            return tool
+
+        remote_coroutine = self._build_remote_tool_coroutine(
+            tool=tool,
+            component=component,
+            metadata=metadata,
+        )
+        metadata["_remote_proxy"] = True
+
+        return StructuredTool(
+            name=tool.name,
+            description=tool.description,
+            coroutine=remote_coroutine,
+            args_schema=getattr(tool, "args_schema", None),
+            handle_tool_error=getattr(tool, "handle_tool_error", True),
+            callbacks=getattr(tool, "callbacks", None),
+            tags=getattr(tool, "tags", None),
+            metadata=metadata,
+        )
+
+    def _build_remote_tool_coroutine(
+        self,
+        *,
+        tool: StructuredTool,
+        component,
+        metadata: dict[str, Any],
+    ):
+        async def _remote_tool_runner(*args, **kwargs):
+            return await self._invoke_remote_tool(
+                component=component,
+                tool_metadata=metadata,
+                args=args,
+                kwargs=kwargs,
+                tool_name=tool.name,
+            )
+
+        return _remote_tool_runner
+
+    async def _invoke_remote_tool(
+        self,
+        *,
+        component,
+        tool_metadata: dict[str, Any],
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        tool_name: str,
+    ) -> Any:
+        executor_meta = tool_metadata.get("executor_node") or {}
+        api_url = executor_meta.get("api_url")
+        if not api_url:
+            logger.warning(
+                "Tool '%s' marked as remote but missing api_url; executing locally.",
+                tool_name,
+            )
+            return await tool.coroutine(*args, **kwargs) if tool.coroutine else tool.func(*args, **kwargs)
+
+        method_name = tool_metadata.get("_component_method")
+        if not method_name:
+            logger.warning(
+                "Tool '%s' missing component method metadata; executing locally.",
+                tool_name,
+            )
+            return await tool.coroutine(*args, **kwargs) if tool.coroutine else tool.func(*args, **kwargs)
+
+        is_async = bool(tool_metadata.get("_component_is_async"))
+
+        try:
+            component.set(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            raise ToolException(f"Failed to set inputs for tool '{tool_name}': {exc}") from exc
+
+        component_state = component._serialize_for_executor()  # noqa: SLF001
+        stream_topic = component_state.get("stream_topic") or component._build_stream_topic()  # noqa: SLF001
+        component_state["stream_topic"] = stream_topic
+
+        timeout = int(os.getenv("REMOTE_TOOL_EXECUTION_TIMEOUT", "60"))
+        message_id = str(uuid.uuid4())
+        payload = {
+            "component_state": component_state,
+            "method_name": method_name,
+            "is_async": is_async,
+            "timeout": timeout,
+            "message_id": message_id,
+        }
+
+        try:
+            logger.info(
+                "Proxying tool '%s' to executor node '%s' (method=%s, async=%s)",
+                tool_name,
+                executor_meta.get("node_id") or api_url,
+                method_name,
+                is_async,
+            )
+            async with httpx.AsyncClient(timeout=timeout + 10) as client:
+                response = await client.post(
+                    f"{api_url.rstrip('/')}/api/v1/execute",
+                    json=payload,
+                )
+                response.raise_for_status()
+                response_data = response.json()
+        except httpx.HTTPError as exc:
+            raise ToolException(
+                f"Remote executor request failed for tool '{tool_name}': {exc}"
+            ) from exc
+
+        if not response_data.get("success", False):
+            error_msg = response_data.get("error", "Remote executor reported an error.")
+            raise ToolException(f"Tool '{tool_name}' failed remotely: {error_msg}")
+
+        stream_timeout = float(os.getenv("REMOTE_TOOL_STREAM_TIMEOUT", "15"))
+        consumed_messages = await component.consume_stream_messages(  # noqa: SLF001
+            topic=stream_topic,
+            timeout=stream_timeout,
+            max_messages=20,
+            message_id=message_id,
+        )
+
+        http_result = response_data.get("result")
+        http_result_type = response_data.get("result_type", "Unknown")
+
+        if consumed_messages:
+            final_payload = consumed_messages[-1]
+            return component._deserialize_result(  # noqa: SLF001
+                final_payload.get("result"),
+                final_payload.get("result_type", http_result_type),
+            )
+
+        if http_result is not None:
+            logger.warning(
+                "Stream result unavailable for tool '%s' (message_id=%s); using HTTP payload.",
+                tool_name,
+                message_id,
+            )
+            return component._deserialize_result(  # noqa: SLF001
+                http_result,
+                http_result_type,
+            )
+
+        raise ToolException(
+            f"Tool '{tool_name}' executed remotely but no result was published."
+        )

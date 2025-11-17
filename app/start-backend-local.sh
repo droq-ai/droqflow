@@ -82,6 +82,14 @@ fi
 echo "Installing/updating backend dependencies..."
 make install_backend
 
+# Ensure local lfx package is installed in editable mode so backend picks up current changes
+if [ -d "./src/lfx" ]; then
+    echo "Installing local lfx package (editable)..."
+    uv pip install -e ./src/lfx >/dev/null
+    # Make sure the running process imports directly from our source tree.
+    export PYTHONPATH="$(pwd)/src:${PYTHONPATH:-}"
+fi
+
 # Start backend using uv (matching Makefile backend target)
 echo ""
 echo "Starting backend on http://0.0.0.0:7860"

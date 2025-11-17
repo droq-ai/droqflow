@@ -7,6 +7,7 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 from langchain_core.documents import Document
+from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 from pydantic.v1 import BaseModel as BaseModelV1
 
@@ -79,6 +80,43 @@ def _serialize_uuid(obj: UUID, *_) -> str:
 def _serialize_document(obj: Document, max_length: int | None, max_items: int | None) -> Any:
     """Serialize Langchain Document recursively."""
     return serialize(obj.to_json(), max_length, max_items)
+
+
+def _serialize_tool(obj: BaseTool, max_length: int | None, max_items: int | None) -> dict[str, Any]:
+    """Serialize LangChain Tool objects, explicitly preserving metadata including _component_state.
+    
+    This is critical for remote tool execution - the metadata contains _component_state
+    with parameters that must be preserved when tools are sent to executor nodes.
+    """
+    try:
+        # Use model_dump() to get the base tool data
+        if hasattr(obj, "model_dump"):
+            tool_dict = obj.model_dump()
+        elif hasattr(obj, "dict"):
+            tool_dict = obj.dict()
+        else:
+            # Fallback: manually extract key attributes
+            tool_dict = {
+                "name": getattr(obj, "name", ""),
+                "description": getattr(obj, "description", ""),
+            }
+        
+        # CRITICAL: Explicitly include metadata (model_dump might not include it)
+        if hasattr(obj, "metadata") and obj.metadata:
+            tool_dict["metadata"] = serialize(obj.metadata, max_length, max_items)
+        else:
+            tool_dict["metadata"] = {}
+        
+        # Recursively serialize all values
+        return {k: serialize(v, max_length, max_items) for k, v in tool_dict.items()}
+    except Exception as exc:
+        logger.warning(f"Failed to serialize tool '{getattr(obj, 'name', 'unknown')}': {exc}")
+        # Fallback: return minimal representation with metadata
+        return {
+            "name": getattr(obj, "name", ""),
+            "description": getattr(obj, "description", ""),
+            "metadata": serialize(getattr(obj, "metadata", {}), max_length, max_items),
+        }
 
 
 def _serialize_iterator(_: AsyncIterator | Generator | Iterator, *__) -> str:
@@ -203,6 +241,8 @@ def _serialize_dispatcher(obj: Any, max_length: int | None, max_items: int | Non
             return _serialize_uuid(obj, max_length, max_items)
         case Document():
             return _serialize_document(obj, max_length, max_items)
+        case BaseTool():
+            return _serialize_tool(obj, max_length, max_items)
         case AsyncIterator() | Generator() | Iterator():
             return _serialize_iterator(obj, max_length, max_items)
         case BaseModel():

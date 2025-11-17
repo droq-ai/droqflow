@@ -4,6 +4,7 @@ import asyncio
 import re
 from typing import TYPE_CHECKING, Literal
 
+from lfx.log.logger import logger
 import pandas as pd
 from langchain_core.tools import BaseTool, ToolException
 from langchain_core.tools.structured import StructuredTool
@@ -168,6 +169,81 @@ class ComponentToolkit:
             output.name == TOOL_OUTPUT_NAME or any(tool_type in output.types for tool_type in TOOL_TYPES_SET)
         )
 
+    def _attach_runtime_metadata(
+        self,
+        tool: BaseTool | StructuredTool,
+        output: Output,
+        *,
+        is_async: bool,
+    ) -> None:
+        """Annotate each tool with component metadata used for remote execution."""
+        print(f"[TOOLKIT] _attach_runtime_metadata called for tool '{tool.name}' (component={self.component.__class__.__name__})", flush=True)
+        metadata = tool.metadata or {}
+        metadata["_component_method"] = output.method
+        metadata["_component_is_async"] = is_async
+        metadata["_component_ref"] = self.component
+        metadata["component_class"] = self.component.__class__.__name__
+        metadata["component_module"] = self.component.__class__.__module__
+        metadata["component_id"] = self.component.get_id()
+        metadata["stream_topic"] = self.component._build_stream_topic()  # noqa: SLF001
+        
+        # Serialize component state including parameters for remote execution
+        print(f"[TOOLKIT] Serializing component state for tool '{tool.name}'...", flush=True)
+        try:
+            component_state = self.component._serialize_for_executor()  # noqa: SLF001
+            params = component_state.get("parameters", {})
+            print(f"[TOOLKIT] Serialized component state for tool '{tool.name}': {len(params)} parameters ({list(params.keys()) if params else 'NONE'})", flush=True)
+            logger.info(
+                "Serialized component state for tool '%s': %d parameters (%s)",
+                tool.name,
+                len(params),
+                list(params.keys()) if params else "NONE",
+            )
+            if not params:
+                print(f"[TOOLKIT] WARNING: Tool '{tool.name}' has NO parameters in serialized component_state!", flush=True)
+                logger.warning(
+                    "Tool '%s' has NO parameters in serialized component_state - this may cause remote execution to fail!",
+                    tool.name,
+                )
+            else:
+                # Log parameter values - SHOW ACTUAL AgentQL API KEY
+                param_preview = {}
+                for key, value in params.items():
+                    if "key" in key.lower() or "secret" in key.lower() or "password" in key.lower():
+                        # PRINT ACTUAL VALUE FOR AgentQL API KEY
+                        if self.component.__class__.__name__ == "AgentQL" and key == "api_key":
+                            print(f"[TOOLKIT] 🎯 AgentQL API KEY in component_state['parameters']: {repr(value)}", flush=True)
+                            logger.info(f"[TOOLKIT] 🎯 AgentQL API KEY: {repr(value)}")
+                            param_preview[key] = f"VALUE={repr(value)}" if value else "MISSING/None"
+                        else:
+                            param_preview[key] = "***" if value else "MISSING/None"
+                    else:
+                        param_preview[key] = str(value)[:50] if value is not None else "None"
+                print(f"[TOOLKIT] Tool '{tool.name}' parameter values: {param_preview}", flush=True)
+                logger.info(
+                    "Tool '%s' parameter values: %s",
+                    tool.name,
+                    param_preview,
+                )
+            metadata["_component_state"] = component_state
+            print(f"[TOOLKIT] ✅ Attached _component_state to tool '{tool.name}' metadata (keys: {list(metadata.keys())})", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[TOOLKIT] ❌ Failed to serialize component state for tool '{tool.name}': {exc}", flush=True)
+            import traceback
+            print(f"[TOOLKIT] Traceback: {traceback.format_exc()}", flush=True)
+            logger.warning(
+                "Failed to serialize component state for tool '%s': %s",
+                tool.name,
+                exc,
+            )
+        
+        executor_meta = self.component.get_executor_node_metadata()
+        if executor_meta:
+            metadata["executor_node"] = executor_meta
+            print(f"[TOOLKIT] Attached executor_node metadata to tool '{tool.name}': {executor_meta.get('node_id')}", flush=True)
+        tool.metadata = metadata
+        print(f"[TOOLKIT] ✅ Final metadata for tool '{tool.name}': {list(tool.metadata.keys())}", flush=True)
+
     def get_tools(
         self,
         tool_name: str | None = None,
@@ -243,6 +319,7 @@ class ComponentToolkit:
                         },
                     )
                 )
+                self._attach_runtime_metadata(tools[-1], output, is_async=True)
             else:
                 tools.append(
                     StructuredTool(
@@ -259,6 +336,7 @@ class ComponentToolkit:
                         },
                     )
                 )
+                self._attach_runtime_metadata(tools[-1], output, is_async=False)
         if len(tools) == 1 and (tool_name or tool_description):
             tool = tools[0]
             tool.name = _format_tool_name(str(tool_name)) or tool.name
