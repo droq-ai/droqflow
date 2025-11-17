@@ -58,6 +58,8 @@ export DROQ_NAMESPACE="${DROQ_NAMESPACE:-droq-workflow}"
 export LANGFLOW_LOG_LEVEL="${LANGFLOW_LOG_LEVEL:-debug}"
 export LANGFLOW_PRETTY_LOGS="${LANGFLOW_PRETTY_LOGS:-true}"
 export LANGFLOW_EXECUTOR_NODE_URL="${LANGFLOW_EXECUTOR_NODE_URL:-http://localhost:8000}"
+# Enable dev mode for dynamic component loading (discovers new components like dfx)
+export LFX_DEV="${LFX_DEV:-1}"
 
 echo "Using database: $LANGFLOW_DATABASE_URL"
 echo "Using executor node: $LANGFLOW_EXECUTOR_NODE_URL"
