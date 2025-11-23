@@ -442,6 +442,12 @@ export function isValidConnection(
           !edgesArray.find((e) => e.targetHandle === targetHandle)) ||
           targetNodeDataNode.template[targetHandleObject.fieldName].list))
     ) {
+      // Special handling for Loop component's "next" input - allow cycles
+      const targetNodeType = targetNode?.data?.type;
+      const targetFieldName = targetHandleObject.fieldName;
+      if (targetNodeType === "LoopComponent" && targetFieldName === "next") {
+        return true;
+      }
       // If the current target handle is a loop component, allow connection immediately
       if (targetHandleObject.output_types) {
         return true;

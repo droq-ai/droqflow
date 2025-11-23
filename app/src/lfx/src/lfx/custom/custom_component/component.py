@@ -98,23 +98,13 @@ def _fetch_executor_node_metadata(component_class: str) -> dict[str, Any] | None
             )
             response.raise_for_status()
             payload = response.json()
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code != 404:
-            logger.warning(
-                "Registry lookup failed for %s: %s", component_class, exc
-            )
+    except httpx.HTTPStatusError:
         EXECUTOR_METADATA_CACHE[component_class] = None
         return None
-    except httpx.HTTPError as exc:
-        logger.warning(
-            "Could not reach registry service at %s: %s", registry_url, exc
-        )
+    except httpx.HTTPError:
         EXECUTOR_METADATA_CACHE[component_class] = None
         return None
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "Unexpected error querying registry for %s: %s", component_class, exc
-        )
+    except Exception:  # noqa: BLE001
         EXECUTOR_METADATA_CACHE[component_class] = None
         return None
 
@@ -509,8 +499,7 @@ class Component(CustomComponent):
             ):
                 return Data(**result)
                 
-        except Exception as e:
-            logger.debug(f"[DESERIALIZE] Could not reconstruct {result_type} from dict: {e}")
+        except Exception:
             # Return as-is if reconstruction fails
             pass
         
@@ -536,17 +525,10 @@ class Component(CustomComponent):
             flow_id = self._flow_id
 
         if not user_id or not flow_id:
-            logger.debug(
-                "[STREAM] Cannot build stream_topic: user_id=%s flow_id=%s component=%s",
-                user_id,
-                flow_id,
-                self.display_name,
-            )
             return None
 
         component_id = self.get_id()
         topic = f"droq.local.public.{user_id}.{flow_id}.{component_id}.out"
-        logger.debug("[STREAM] Built stream_topic: %s for %s", topic, self.display_name)
         return topic
 
     def _serialize_value(self, value: Any) -> Any:
@@ -614,8 +596,7 @@ class Component(CustomComponent):
                 
                 # Recursively serialize all values
                 return {k: self._serialize_value(v) for k, v in tool_dict.items()}
-            except Exception as exc:
-                logger.warning(f"Failed to serialize tool '{getattr(value, 'name', 'unknown')}': {exc}")
+            except Exception:
                 # Fallback: return minimal representation with metadata
                 return {
                     "name": getattr(value, "name", ""),
@@ -686,15 +667,8 @@ class Component(CustomComponent):
         component_class_name = component_class.__name__
         component_module = component_class.__module__
         
-        logger.info(
-            f"[SERIALIZE] Component {component_class_name} has module: {component_module}"
-        )
-        
         # If module is lfx.custom.validate or similar, try to find the real module
         if component_module in ("lfx.custom.validate", "lfx.custom.custom_component.component"):
-            logger.info(
-                f"[SERIALIZE] Module path is incorrect ({component_module}), attempting to find correct module"
-            )
             # Use inspect to get the actual file where the class is defined
             try:
                 import importlib
@@ -704,20 +678,16 @@ class Component(CustomComponent):
                 class_file = None
                 try:
                     class_file = inspect.getfile(component_class)
-                    logger.info(f"[SERIALIZE] Class file path: {class_file}")
                 except (OSError, TypeError) as e:
-                    logger.warning(f"[SERIALIZE] Could not get file path using inspect.getfile: {e}")
                     # Try alternative: check if class has __file__ attribute
                     if hasattr(component_class, "__file__"):
                         class_file = component_class.__file__
-                        logger.info(f"[SERIALIZE] Got file path from __file__: {class_file}")
                     else:
                         # Try to get from the module
                         try:
                             mod = inspect.getmodule(component_class)
                             if mod and hasattr(mod, "__file__"):
                                 class_file = mod.__file__
-                                logger.info(f"[SERIALIZE] Got file path from module: {class_file}")
                         except Exception:
                             pass
                 
@@ -749,45 +719,26 @@ class Component(CustomComponent):
                                     mod = importlib.import_module(potential_module)
                                     if hasattr(mod, component_class_name):
                                         component_module = potential_module
-                                        logger.info(
-                                            f"[SERIALIZE] Found module {component_module} for {component_class_name} from file path {class_file}"
-                                        )
-                                except Exception as e:
-                                    logger.debug(f"[SERIALIZE] Could not import {potential_module}: {e}")
+                                except Exception:
                                     pass
                         except (StopIteration, IndexError):
                             pass
-                else:
-                    logger.debug("[SERIALIZE] No class file available, skipping file path detection")
                 
                 # If still not found, try to find the module by checking the MRO
                 # But only check modules that actually contain the class name
                 if component_module in ("lfx.custom.validate", "lfx.custom.custom_component.component"):
-                    logger.info(f"[SERIALIZE] Trying MRO search for {component_class_name}")
                     for cls in component_class.__mro__:
                         if cls.__module__ and not cls.__module__.startswith("lfx.custom"):
-                            logger.debug(f"[SERIALIZE] Checking MRO class {cls.__name__} in module {cls.__module__}")
                             # Check if this class is actually defined in that module
                             try:
                                 mod = importlib.import_module(cls.__module__)
                                 if hasattr(mod, component_class_name):
                                     component_module = cls.__module__
-                                    logger.info(
-                                        f"[SERIALIZE] Found module {component_module} for {component_class_name} from MRO (class {cls.__name__})"
-                                    )
                                     break
-                            except Exception as e:
-                                logger.debug(f"[SERIALIZE] Could not check MRO module {cls.__module__}: {e}")
+                            except Exception:
                                 continue
-                    
-                    # If still not found, log a warning
-                    if component_module in ("lfx.custom.validate", "lfx.custom.custom_component.component"):
-                        logger.error(
-                            f"[SERIALIZE] FAILED to find correct module for {component_class_name}. "
-                            f"Module path detection failed. MRO classes: {[c.__name__ for c in component_class.__mro__]}"
-                        )
-            except Exception as e:
-                logger.debug(f"Could not determine module path from file: {e}")
+            except Exception:
+                pass
 
         # Now get component code
         component_code = None
@@ -795,10 +746,7 @@ class Component(CustomComponent):
         # ALWAYS try to get code directly from the class first (most reliable)
         try:
             component_code = inspect.getsource(component_class)
-            logger.info(f"[SERIALIZE] Got source code directly for {component_class_name} from class")
-        except (OSError, TypeError) as e:
-            logger.debug(f"[SERIALIZE] Could not get source directly: {e}")
-            
+        except (OSError, TypeError):
             # If direct source fails, try to get from the correct module (if we have it)
             if component_module and component_module not in ("lfx.custom.validate", "lfx.custom.custom_component.component"):
                 try:
@@ -807,11 +755,8 @@ class Component(CustomComponent):
                     if hasattr(mod, component_class_name):
                         # Get the entire module source (includes imports)
                         component_code = inspect.getsource(mod)
-                        logger.info(f"[SERIALIZE] Got module source code for {component_class_name} from {component_module}")
-                    else:
-                        logger.warning(f"[SERIALIZE] Module {component_module} does not have class {component_class_name}")
-                except Exception as e2:
-                    logger.warning(f"[SERIALIZE] Could not get code from module {component_module}: {e2}")
+                except Exception:
+                    pass
             
             # If module path is wrong, try to find the actual component file
             if not component_code:
@@ -890,7 +835,6 @@ class Component(CustomComponent):
                                     if mod_file and os.path.exists(mod_file):
                                         with open(mod_file, 'r') as f:
                                             component_code = f.read()
-                                        logger.info(f"[SERIALIZE] Got source code from module file: {mod_file} (module: {mod_path})")
                                         break
                             except (ImportError, AttributeError, FileNotFoundError):
                                 continue
@@ -902,32 +846,14 @@ class Component(CustomComponent):
                             # Read the file directly
                             with open(class_file, 'r') as f:
                                 component_code = f.read()
-                            logger.info(f"[SERIALIZE] Got source code from file: {class_file}")
-                except Exception as e3:
-                    logger.debug(f"[SERIALIZE] Could not get code from file/module: {e3}")
+                except Exception:
+                    pass
             
             # Last resort: try existing _code ONLY if it's not from validation module
             if not component_code and hasattr(self, "_code") and self._code:
                 # Check if _code contains the actual component class (not validation module)
                 if component_class_name in self._code and "ValidationError" not in self._code[:500]:
                     component_code = self._code
-                    logger.info(f"[SERIALIZE] Using existing _code for {component_class_name}")
-                else:
-                    logger.warning(
-                        f"[SERIALIZE] Skipping _code - appears to be from wrong module "
-                        f"(contains ValidationError, missing {component_class_name})"
-                    )
-        
-        if not component_code:
-            logger.error(
-                f"[SERIALIZE] FAILED to get component code for {component_class_name}. "
-                f"Module={component_module}, File={inspect.getfile(component_class) if hasattr(component_class, '__file__') or hasattr(inspect.getmodule(component_class), '__file__') else 'unknown'}"
-            )
-
-        logger.info(
-            f"[SERIALIZE] Final serialization: module={component_module}, "
-            f"code_available={component_code is not None and len(component_code or '') > 0}"
-        )
 
         # Serialize parameters and config, handling non-serializable objects
         # Collect parameters from multiple sources:
@@ -974,31 +900,18 @@ class Component(CustomComponent):
                             # If comparison fails, skip it
                             pass
         
-                # Log what we're serializing
-                param_keys = list(all_parameters.keys()) if all_parameters else []
-                component_name = self.__class__.__name__
-                logger.info(
-                    f"[SERIALIZE] Component {component_name} has {len(all_parameters)} parameters: {param_keys}"
-                )
-                # Log parameter values - INCLUDING ACTUAL API KEY VALUES FOR DEBUGGING
+                # Log serialized data (API keys, secrets, passwords)
                 if all_parameters:
-                    param_preview = {}
+                    component_name = self.__class__.__name__
                     for key, value in all_parameters.items():
                         if "key" in key.lower() or "secret" in key.lower() or "password" in key.lower():
-                            # PRINT ACTUAL VALUE FOR DEBUGGING
-                            param_preview[key] = f"VALUE={repr(value)}" if value else "MISSING/None"
                             print(f"[SERIALIZE] 🔑 Component={component_name} {key} = {repr(value)}", flush=True)
                             logger.info(f"[SERIALIZE] 🔑 Component={component_name} {key} = {repr(value)}")
                             # SPECIAL LOGGING FOR AgentQL API KEY
                             if component_name == "AgentQL" and key == "api_key":
                                 print(f"[SERIALIZE] 🎯 AgentQL API KEY FOUND: {repr(value)}", flush=True)
                                 logger.info(f"[SERIALIZE] 🎯 AgentQL API KEY FOUND: {repr(value)}")
-                        else:
-                            param_preview[key] = str(value)[:50] if value is not None else "None"
-                    logger.info(
-                        f"[SERIALIZE] Component {component_name} parameter values: {param_preview}"
-                    )
-        # DEBUG: Check if tools parameter exists and log its structure
+        # Check if tools parameter exists and log its structure
         if "tools" in all_parameters:
             tools_value = all_parameters["tools"]
             print(f"[SERIALIZE] 🔧 TOOLS PARAMETER TYPE: {type(tools_value)}", flush=True)
@@ -1020,12 +933,8 @@ class Component(CustomComponent):
                         logger.info(f"[SERIALIZE] 🔧 FIRST TOOL _component_state['parameters']['api_key'] = {repr(api_key_val)}")
         
         serialized_parameters = self._serialize_value(all_parameters)
-        if not serialized_parameters:
-            logger.warning(
-                f"[SERIALIZE] Component {self.__class__.__name__} serialized_parameters is EMPTY - this may cause remote execution failures!"
-            )
         
-        # DEBUG: Check serialized tools parameter
+        # Log serialized tools parameter
         if "tools" in serialized_parameters:
             serialized_tools = serialized_parameters["tools"]
             print(f"[SERIALIZE] 🔧 SERIALIZED TOOLS TYPE: {type(serialized_tools)}", flush=True)
@@ -1059,8 +968,8 @@ class Component(CustomComponent):
                 # Only serialize if it's not UNDEFINED and not a Component reference
                 if input_value != UNDEFINED and not isinstance(input_value, Component):
                     serialized_input_values[input_name] = self._serialize_value(input_value)
-            except Exception as e:
-                logger.debug(f"[SERIALIZE] Could not serialize input {input_name}: {e}")
+            except Exception:
+                pass
         
         stream_topic = self._build_stream_topic()
         
@@ -1074,6 +983,7 @@ class Component(CustomComponent):
             "display_name": self.display_name,
             "component_id": self.get_id(),
             "stream_topic": stream_topic,  # NATS stream topic for publishing results
+            "attributes": self._serialize_value(getattr(self, "_attributes", {})),
         }
 
     def _should_use_executor(self) -> bool:
@@ -1121,34 +1031,25 @@ class Component(CustomComponent):
                 ip_address = node_metadata.get("ip_address")
                 
                 if api_url:
-                    logger.info(
-                        f"[REGISTRY] Found component '{component_class}' in node '{node_id}' "
-                        f"at {api_url} (IP: {ip_address or 'N/A'})"
-                    )
                     return api_url
                 else:
                     error_msg = (
                         f"Node '{node_id}' supports '{component_class}' but has no API URL"
                     )
-                    logger.error(f"[REGISTRY] {error_msg}")
                     raise RuntimeError(error_msg)
                 
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 404:
                 error_msg = f"Component '{component_class}' not found in any executor node"
-                logger.error(f"[REGISTRY] {error_msg}")
                 raise RuntimeError(error_msg) from e
             else:
                 error_msg = f"Failed to query registry service at {registry_url}: {e}"
-                logger.error(f"[REGISTRY] {error_msg}")
                 raise RuntimeError(error_msg) from e
         except httpx.HTTPError as e:
             error_msg = f"Failed to query registry service at {registry_url}: {e}"
-            logger.error(f"[REGISTRY] {error_msg}")
             raise RuntimeError(error_msg) from e
         except Exception as e:
             error_msg = f"Error discovering executor node for '{component_class}': {e}"
-            logger.error(f"[REGISTRY] {error_msg}")
             raise RuntimeError(error_msg) from e
 
     async def _execute_via_executor_api(
@@ -1173,9 +1074,6 @@ class Component(CustomComponent):
             executor_url = await self._discover_executor_node(component_class_name)
         except RuntimeError as e:
             # Fallback to environment variable if registry discovery fails
-            logger.warning(
-                f"[REGISTRY] Registry discovery failed, falling back to LANGFLOW_EXECUTOR_NODE_URL: {e}"
-            )
             executor_url = os.getenv("LANGFLOW_EXECUTOR_NODE_URL", "http://localhost:8000")
             if not executor_url:
                 raise ValueError(
@@ -1191,16 +1089,6 @@ class Component(CustomComponent):
         # This allows us to track and match the exact message when consuming from NATS
         message_id = str(uuid_module.uuid4())
         
-        # Log what we're sending
-        logger.info(
-            f"[EXECUTOR] Serialized component state: "
-            f"class={component_state['component_class']}, "
-            f"module={component_state['component_module']}, "
-            f"code_length={len(component_state.get('component_code', '') or '') if component_state.get('component_code') else 0}, "
-            f"stream_topic={component_state.get('stream_topic', 'None')}, "
-            f"message_id={message_id}"
-        )
-
         # Prepare request payload
         payload = {
             "component_state": component_state,
@@ -1213,54 +1101,48 @@ class Component(CustomComponent):
         # Call executor API
         async with httpx.AsyncClient(timeout=timeout + 10) as client:
             try:
-                logger.info(
-                    f"[EXECUTOR] Calling executor node at {executor_url}/api/v1/execute "
-                    f"for method '{method_name}' in component '{self.display_name}'"
-                )
                 response = await client.post(
                     f"{executor_url.rstrip('/')}/api/v1/execute", json=payload
                 )
                 response.raise_for_status()
                 result_data = response.json()
+                updated_attributes = result_data.get("updated_attributes")
                 http_result = result_data.get("result")
                 http_result_type = result_data.get("result_type", "Unknown")
+
+                def _apply_updated_attributes():
+                    if isinstance(updated_attributes, dict):
+                        if not hasattr(self, "_attributes") or self._attributes is None:
+                            self._attributes = {}
+                        self._attributes.update(updated_attributes)
+                        # Invalidate loop state cache if loop state was updated
+                        if "__loop_state" in updated_attributes and hasattr(self, "_loop_state_cache"):
+                            delattr(self, "_loop_state_cache")
+
 
                 if not result_data.get("success", False):
                     error_msg = result_data.get("error", "Unknown error")
                     raise RuntimeError(f"Executor execution failed: {error_msg}")
 
                 # Get execution metadata (but NOT the result - we'll get it from NATS stream)
-                execution_time = result_data.get("execution_time", 0)
                 result_type = result_data.get("result_type", "Unknown")
                 # message_id was generated in this function (above), we already have it
 
-                logger.info(
-                    f"[EXECUTOR] Method '{method_name}' completed successfully "
-                    f"in {execution_time:.3f}s, result type: {result_type}, message_id: {message_id}"
-                )
-
                 if not component_state.get('stream_topic') or not message_id:
                     if http_result is not None:
-                        logger.warning(
-                            "[NATS] Missing stream metadata; falling back to executor HTTP result (message_id=%s)",
-                            message_id,
-                        )
+                        _apply_updated_attributes()
                         return self._deserialize_result(http_result, http_result_type)
                     error_msg = (
                         f"Cannot get result from stream: missing stream_topic or message_id. "
                         f"stream_topic={component_state.get('stream_topic')}, message_id={message_id}"
                     )
-                    logger.error(f"[NATS] {error_msg}")
                     raise RuntimeError(error_msg)
-                
-                logger.info(f"[NATS] Consuming result from stream - message ID {message_id} from topic: {component_state.get('stream_topic')}")
                 
                 try:
                     # Calculate NATS consumption timeout based on overall timeout
                     # Reserve time for HTTP request + execution, but ensure we wait long enough
                     # For long-running operations like AgentQL (30+ seconds), we need a longer NATS timeout
                     nats_timeout = max(timeout - 5.0, 60.0)  # At least 60 seconds, or timeout - 5 seconds buffer
-                    logger.info(f"[NATS] Using NATS consumption timeout: {nats_timeout}s (overall timeout: {timeout}s)")
                     
                     # Consume the exact message by message_id
                     consumed = await self.consume_stream_messages(
@@ -1272,13 +1154,9 @@ class Component(CustomComponent):
                     
                     if not consumed:
                         if http_result is not None:
-                            logger.warning(
-                                "[NATS] No messages consumed for %s; using HTTP result instead.",
-                                message_id,
-                            )
+                            _apply_updated_attributes()
                             return self._deserialize_result(http_result, http_result_type)
                         error_msg = f"No messages consumed from topic {component_state.get('stream_topic')} (timeout or no messages available)"
-                        logger.error(f"[NATS] {error_msg}")
                         raise RuntimeError(error_msg)
                     
                     # Find the exact message matching our message_id
@@ -1289,20 +1167,15 @@ class Component(CustomComponent):
                     
                     if not matching_messages:
                         if http_result is not None:
-                            logger.warning(
-                                "[NATS] Messages received but none matched %s; using HTTP result.",
-                                message_id,
-                            )
+                            _apply_updated_attributes()
                             return self._deserialize_result(http_result, http_result_type)
                         error_msg = (
                             f"Message with ID {message_id} not found in consumed messages "
                             f"(found {len(consumed)} messages total from topic {component_state.get('stream_topic')})"
                         )
-                        logger.error(f"[NATS] {error_msg}")
                         raise RuntimeError(error_msg)
                     
                     exact_msg = matching_messages[0]  # Get the exact matching message
-                    logger.info(f"[NATS] ✅ Found exact matching message with ID {message_id} from NATS stream")
                     
                     # Extract result from consumed message
                     consumed_result = exact_msg.get('result')
@@ -1310,32 +1183,13 @@ class Component(CustomComponent):
                     
                     if consumed_result is None:
                         if http_result is not None:
-                            logger.warning(
-                                "[NATS] Consumed message missing result for %s; using HTTP fallback.",
-                                message_id,
-                            )
+                            _apply_updated_attributes()
                             return self._deserialize_result(http_result, http_result_type)
                         error_msg = f"Consumed message has no result field (message_id: {message_id})"
-                        logger.error(f"[NATS] {error_msg}")
                         raise RuntimeError(error_msg)
                     
                     # Deserialize the result from stream (same as we did for in-memory)
                     result = self._deserialize_result(consumed_result, consumed_result_type)
-                    logger.info(f"[NATS] ✅ Using result from NATS stream (type: {consumed_result_type})")
-                    
-                    # Log metadata for verification
-                    consumed_component_id = exact_msg.get('component_id')
-                    consumed_component_class = exact_msg.get('component_class')
-                    consumed_execution_time = exact_msg.get('execution_time', 0)
-                    
-                    logger.info(
-                        f"[NATS STREAM RESULT] Result consumed from stream:\n"
-                        f"  Message ID: {exact_msg.get('message_id')}\n"
-                        f"  Component ID: {consumed_component_id}\n"
-                        f"  Component Class: {consumed_component_class}\n"
-                        f"  Result Type: {consumed_result_type}\n"
-                        f"  Execution Time: {consumed_execution_time:.3f}s"
-                    )
                     
                 except RuntimeError:
                     # Re-raise RuntimeErrors (these are our intentional failures)
@@ -1343,16 +1197,14 @@ class Component(CustomComponent):
                 except Exception as e:
                     # Any other exception is unexpected - fail the execution
                     error_msg = f"Failed to consume result from NATS stream: {e}"
-                    logger.error(f"[NATS] {error_msg}", exc_info=True)
                     raise RuntimeError(error_msg) from e
                 
+                _apply_updated_attributes()
                 return result
 
             except httpx.HTTPError as e:
-                logger.error(f"[EXECUTOR] HTTP error calling executor: {e}")
                 raise RuntimeError(f"Failed to call executor node: {e}") from e
             except Exception as e:
-                logger.error(f"[EXECUTOR] Error executing via executor: {e}")
                 raise
 
     def set_class_code(self) -> None:
@@ -1592,20 +1444,9 @@ class Component(CustomComponent):
                 continue
             try:
                 source_code = inspect.getsource(method)
-                logger.debug(
-                    "[COMPONENT EXECUTION] Source code for method '%s' in component '%s':\n%s",
-                    output.method,
-                    self.display_name,
-                    source_code,
-                )
                 ast_tree = ast.parse(dedent(source_code))
             except Exception:  # noqa: BLE001
                 ast_tree = ast.parse(dedent(self._code or ""))
-                logger.debug(
-                    "[COMPONENT EXECUTION] Using fallback code for method '%s' in component '%s'",
-                    output.method,
-                    self.display_name,
-                )
 
             visitor = RequiredInputsVisitor(self._inputs)
             visitor.visit(ast_tree)
@@ -2180,37 +2021,44 @@ class Component(CustomComponent):
             raise ValueError(msg)
 
         method = getattr(self, output.method)
-
-        try:
-            source_code = inspect.getsource(method)
-            logger.debug(
-                "[COMPONENT EXECUTION] Source code for method '%s' in component '%s':\n%s",
-                output.method,
-                self.display_name,
-                source_code,
-            )
-        except Exception as e:
-            logger.debug(
-                "[COMPONENT EXECUTION] Could not get source code for method '%s' in component '%s': %s",
-                output.method,
-                self.display_name,
-                e,
-            )
-
         is_async = inspect.iscoroutinefunction(method)
-        logger.info(
-            "[COMPONENT EXECUTION] Executing method '%s' for output '%s' in component '%s' (async=%s)",
-            output.method,
-            output.name,
-            self.display_name,
-            is_async,
-        )
+
+        # CRITICAL: Check stop conditions for LoopComponent BEFORE calling executor
+        # This prevents unnecessary executor calls when the loop is already stopped
+        if self.__class__.__name__ == "LoopComponent" and output.method == "item_output":
+            # Check if loop is stopped by reading _attributes
+            attrs = getattr(self, "_attributes", {}) or {}
+            loop_state = attrs.get("__loop_state", {})
+            if isinstance(loop_state, dict):
+                is_stopped = loop_state.get("stopped", False)
+                current_index = loop_state.get("index", 0)
+                # Get data list length to check bounds
+                data_input = getattr(self, "data", None)
+                data_length = 0
+                if data_input:
+                    if isinstance(data_input, list):
+                        data_length = len(data_input)
+                    elif hasattr(data_input, "__len__"):
+                        try:
+                            data_length = len(data_input)
+                        except (TypeError, AttributeError):
+                            pass
+                
+                if is_stopped or current_index >= data_length:
+                    # Mark vertex as INACTIVE if available
+                    if hasattr(self, "graph") and self.graph is not None and getattr(self, "_vertex", None):
+                        try:
+                            self.graph.mark_vertex(self._vertex.id, "INACTIVE")
+                        except Exception:
+                            pass
+                    # Return empty Data immediately without calling executor
+                    result = Data(text="")
+                    result = output.apply_options(result)
+                    output.value = result
+                    return result
 
         try:
             # Always use executor node - local execution disabled
-            logger.info(
-                f"[EXECUTOR] Routing execution to executor node for method '{output.method}'"
-            )
             # Use a longer timeout for remote executor calls (AgentQL can take 30+ seconds)
             # Default to 120 seconds, but allow component-specific timeouts
             executor_timeout = getattr(self, "timeout", 120)
@@ -2225,29 +2073,10 @@ class Component(CustomComponent):
             )
             # Local execution commented out - all components execute via executor
             # result = await method() if is_async else await asyncio.to_thread(method)
-            logger.info(
-                "[COMPONENT EXECUTION] Method '%s' completed. Result type: %s, Result preview: %s",
-                output.method,
-                type(result).__name__,
-                str(result)[:500],
-            )
         except TypeError as e:
-            logger.error(
-                "[COMPONENT EXECUTION] TypeError executing method '%s' in component '%s': %s",
-                output.method,
-                self.display_name,
-                e,
-            )
             msg = f'Error running method "{output.method}": {e}'
             raise TypeError(msg) from e
         except Exception as e:
-            logger.error(
-                "[COMPONENT EXECUTION] Exception executing method '%s' in component '%s': %s: %s",
-                output.method,
-                self.display_name,
-                type(e).__name__,
-                e,
-            )
             raise
 
         if (
@@ -2916,19 +2745,15 @@ class Component(CustomComponent):
                 flow_id = self._flow_id
             
             if not user_id or not flow_id:
-                logger.warning("[NATS] Cannot consume messages: missing user_id or flow_id")
                 return []
             
             component_id = self.get_id()
             topic = f"droq.local.public.{user_id}.{flow_id}.{component_id}.out"
         
-        logger.info(f"[NATS] Consuming messages from topic: {topic}")
-        
         try:
             import nats  # type: ignore[import-not-found]
             from nats.js import JetStreamContext  # type: ignore[import-not-found]
         except ImportError:
-            logger.warning("[NATS] nats-py not installed, cannot consume messages")
             return []
         
         messages = []
@@ -2937,12 +2762,10 @@ class Component(CustomComponent):
         try:
             # Connect to NATS
             nats_url = os.getenv("NATS_URL", "nats://localhost:4222")
-            logger.info(f"[NATS] Connecting to NATS at {nats_url}")
             nc = await nats.connect(nats_url)
             js: JetStreamContext = nc.jetstream()
             
             # Use push subscribe with message collection
-            logger.info(f"[NATS] Subscribing to {topic}")
             message_queue: asyncio.Queue = asyncio.Queue()
             
             async def message_handler(msg):
@@ -2952,8 +2775,8 @@ class Component(CustomComponent):
                     data = json.loads(msg.data.decode())
                     await message_queue.put(data)
                     await msg.ack()
-                except Exception as e:
-                    logger.error(f"[NATS] Error handling message: {e}")
+                except Exception:
+                    pass
             
             # Subscribe to topic
             sub = await js.subscribe(topic, cb=message_handler)
@@ -2965,7 +2788,6 @@ class Component(CustomComponent):
             while consumed < max_messages:
                 elapsed = asyncio.get_event_loop().time() - start_time
                 if elapsed >= timeout:
-                    logger.info(f"[NATS] Timeout reached after {elapsed:.2f}s, consumed {consumed} messages")
                     break
                 
                 try:
@@ -2988,19 +2810,6 @@ class Component(CustomComponent):
                         if msg_id == message_id:
                             messages.append(data)
                             consumed += 1
-                            logger.info(
-                                f"[NATS] ✅ Found exact matching message (ID: {message_id}) from {topic}:\n"
-                                f"  Component: {data.get('component_class', 'unknown')}\n"
-                                f"  Component ID: {data.get('component_id', 'unknown')}\n"
-                                f"  Result Type: {data.get('result_type', 'unknown')}\n"
-                                f"  Execution Time: {data.get('execution_time', 0):.3f}s\n"
-                                f"  Result: {str(data.get('result', ''))[:200]}..."
-                            )
-                            print(f"\n[NATS MESSAGE] ✅ Exact match found! Topic: {topic}, Message ID: {message_id}")
-                            print(f"  Component: {data.get('component_class')} ({data.get('component_id')})")
-                            print(f"  Result Type: {data.get('result_type')}")
-                            print(f"  Execution Time: {data.get('execution_time', 0):.3f}s")
-                            print(f"  Result: {data.get('result')}\n")
                             # Found the exact message, can break early
                             break
                         # Continue searching if not a match
@@ -3008,38 +2817,18 @@ class Component(CustomComponent):
                         # No message_id filter, collect all execution messages
                         messages.append(data)
                         consumed += 1
-                        
-                        # Print/log the message
-                        logger.info(
-                            f"[NATS] Consumed message {consumed}/{max_messages} from {topic}:\n"
-                            f"  Message ID: {msg_id}\n"
-                            f"  Component: {data.get('component_class', 'unknown')}\n"
-                            f"  Component ID: {data.get('component_id', 'unknown')}\n"
-                            f"  Result Type: {data.get('result_type', 'unknown')}\n"
-                            f"  Execution Time: {data.get('execution_time', 0):.3f}s\n"
-                            f"  Result: {str(data.get('result', ''))[:200]}..."
-                        )
-                        print(f"\n[NATS MESSAGE] Topic: {topic}")
-                        print(f"  Message ID: {msg_id}")
-                        print(f"  Component: {data.get('component_class')} ({data.get('component_id')})")
-                        print(f"  Result Type: {data.get('result_type')}")
-                        print(f"  Execution Time: {data.get('execution_time', 0):.3f}s")
-                        print(f"  Result: {data.get('result')}\n")
                     
                 except asyncio.TimeoutError:
                     # No message received in this iteration, continue waiting
                     continue
-                except Exception as e:
-                    logger.error(f"[NATS] Error consuming message: {e}")
+                except Exception:
                     break
             
             # Unsubscribe
             await sub.unsubscribe()
             
-            logger.info(f"[NATS] Finished consuming {consumed} messages from {topic}")
-            
-        except Exception as e:
-            logger.error(f"[NATS] Failed to consume messages from {topic}: {e}")
+        except Exception:
+            pass
         finally:
             if nc:
                 await nc.close()
