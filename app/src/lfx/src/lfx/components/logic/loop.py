@@ -3,7 +3,7 @@ from typing import Any
 
 from lfx.custom.custom_component.component import Component
 from lfx.inputs.inputs import HandleInput
-from lfx.graph.vertex.constants import VertexStates
+from lfx.graph.vertex.base import VertexStates
 from lfx.schema.data import Data
 from lfx.schema.dataframe import DataFrame
 from lfx.schema.message import Message
@@ -216,12 +216,11 @@ class LoopComponent(Component):
         data_list = self._get_data_list()
         preview = data_list[0].data if data_list else None
         current_index = self._get_index()
-        is_stopped = self._is_stopped()
         
-        # CRITICAL: Reset state ONLY if:
-        # 1. Index is beyond bounds (corrupted state)
-        # DO NOT reset if stopped=True (current run ended) - let item_output() handle stopping
-        # DO NOT reset if index == length (reached end) - that's valid state, backend will handle stopping
+        # Reset state ONLY if:
+        #   1. Index is beyond bounds (corrupted state)
+        #   2. Do NOT reset if stopped=True (current run ended) - let item_output() handle stopping
+        #   3. Do NOT reset if index == length (reached end) - that's valid state, backend will handle stopping
         # The reset for new runs should happen when the workflow starts (index=0, stopped=False)
         if current_index > len(data_list):
             print(
@@ -251,40 +250,26 @@ class LoopComponent(Component):
         stop conditions and return early if stopped. Otherwise, let execution proceed
         to executor (which will call executor's item_output method).
         """
-        # CRITICAL: Check if vertex is already INACTIVE (marked by previous call)
+        # Check if vertex is already INACTIVE (marked by previous call)
         # This prevents the graph engine from processing results when the loop has stopped
         if hasattr(self, "_vertex") and self._vertex is not None:
             if self._vertex.state == VertexStates.INACTIVE:
-                print(
-                    f"[LoopBackend] item_output: vertex is already INACTIVE, returning empty Data immediately (graph engine should not process this)",
-                    flush=True,
-                )
                 return Data(text="")
         
         self.initialize_data()
         
-        # CRITICAL: Force refresh state from _attributes to ensure we have latest state
+        # Force refresh state from _attributes to ensure we have latest state
         # (in case it was updated by _apply_updated_attributes() from previous executor call)
         state = self._get_state(force_refresh=True)
         data_list = self._get_data_list()
         current_index = self._get_index()
         is_stopped = self._is_stopped()
         
-        # Log state for debugging
-        print(
-            f"[LoopBackend] item_output: state={state}, current_index={current_index}, data_length={len(data_list)}, stopped={is_stopped}",
-            flush=True,
-        )
-        
-        # CRITICAL: If stopped, return immediately without resetting
+        # If stopped, return immediately without resetting
         # The reset should only happen when starting a NEW run (index=0 and not stopped)
         # NOT when the current run has legitimately stopped (stopped=True and index >= length)
         if is_stopped:
-            print(
-                f"[LoopBackend] item_output: loop is stopped (index={current_index}, length={len(data_list)}), returning empty Data immediately",
-                flush=True,
-            )
-            # CRITICAL: Mark the Loop vertex itself as INACTIVE to prevent graph engine from executing it again
+            # Mark the Loop vertex itself as INACTIVE to prevent graph engine from executing it again
             # This is necessary when "next" is connected, as the graph engine will keep calling item_output()
             # through the "next" connection even after we've stopped the "item" output branch
             if hasattr(self, "graph") and self.graph is not None and getattr(self, "_vertex", None):
@@ -292,42 +277,28 @@ class LoopComponent(Component):
                     # Mark the vertex itself as INACTIVE (not just the output branch)
                     # This prevents the graph engine from executing this component at all
                     self.graph.mark_vertex(self._vertex.id, "INACTIVE")
-                    print(f"[LoopBackend] item_output: marked Loop vertex as INACTIVE to prevent further execution", flush=True)
                     # Also stop the item output branch for completeness
                     self.stop("item")
-                    print(f"[LoopBackend] item_output: called stop('item') to break cycle", flush=True)
                 except Exception as e:
                     print(f"[LoopBackend] item_output: error marking vertex INACTIVE or stopping: {e}", flush=True)
             return Data(text="")
         
         # CRITICAL: If index is beyond bounds, reset state (new run or corrupted state)
         if current_index > len(data_list):
-            print(
-                f"[LoopBackend] item_output: index={current_index} > length={len(data_list)}, resetting state (corrupted or new run)",
-                flush=True,
-            )
             self._reset_state()
             current_index = 0
         
-        # CRITICAL: Backend orchestrates - check stop conditions FIRST
+        # Backend orchestrates - check stop conditions FIRST
         # If stopped, return immediately (executor won't be called)
         if self._is_stopped():
-            print(
-                f"[LoopBackend] item_output: loop is stopped, returning empty Data (executor won't be called)",
-                flush=True,
-            )
             return Data(text="")
 
         # CRITICAL: Backend checks bounds BEFORE executor is called
         if current_index >= len(data_list):
-            print(
-                f"[LoopBackend] item_output: reached end (index={current_index} >= length={len(data_list)}), stopping loop",
-                flush=True,
-            )
             # Mark as stopped to prevent further executor calls
             self._set_stopped(True)
             
-            # CRITICAL: When "next" is connected, we MUST mark the Loop vertex itself as INACTIVE
+            # When "next" is connected, we MUST mark the Loop vertex itself as INACTIVE
             # This prevents the graph engine from continuing to execute the loop through the "next" connection
             # The graph engine will respect the INACTIVE state and stop processing this component entirely
             if hasattr(self, "graph") and self.graph is not None and getattr(self, "_vertex", None):
@@ -341,20 +312,9 @@ class LoopComponent(Component):
                         # No edge found or method not available
                         pass
                     
-                    # CRITICAL: Mark the vertex itself as INACTIVE (not just the output branch)
+                    # Mark the vertex itself as INACTIVE (not just the output branch)
                     # This prevents the graph engine from executing this component at all when "next" triggers it
-                    self.graph.mark_vertex(self._vertex.id, "INACTIVE")
-                    if next_connected:
-                        print(
-                            f"[LoopBackend] item_output: 'next' is connected, marked Loop vertex as INACTIVE to break cycle and prevent infinite loop",
-                            flush=True,
-                        )
-                    else:
-                        print(
-                            f"[LoopBackend] item_output: 'next' not connected, marked Loop vertex as INACTIVE",
-                            flush=True,
-                        )
-                    
+                    self.graph.mark_vertex(self._vertex.id, "INACTIVE")      
                     # Also stop the item output branch for completeness
                     self.stop("item")
                     print(f"[LoopBackend] item_output: successfully called stop('item') to break cycle", flush=True)
@@ -364,10 +324,6 @@ class LoopComponent(Component):
 
         # Check if we should emit next (for manual "next" input control)
         if not self._should_emit_next():
-            print(
-                f"[LoopBackend] next flag is false or missing, skipping emission at index={current_index}",
-                flush=True,
-            )
             # Stop the item output to break the cycle
             if hasattr(self, "graph") and self.graph is not None and getattr(self, "_vertex", None):
                 try:
@@ -513,15 +469,57 @@ class LoopComponent(Component):
         # 2. Send to executor
         # 3. Executor's item_output() will execute and return result
         # 4. Backend receives result and returns it
-        print(
-            f"[LoopBackend] item_output: all checks passed, delegating to executor (index={current_index}, length={len(data_list)})",
-            flush=True,
-        )
         # Return placeholder - will be replaced by executor result
         # _get_output_result always calls executor if _should_use_executor() is True
         return Data(text="")
 
     def done_output(self) -> DataFrame:
+        """
+        Backend version: Returns aggregated results ONLY when loop is truly done.
+        
+        During iterations, we must prevent the graph engine from processing
+        the "done" output branch. We do this by calling stop("done") to mark the branch
+        as INACTIVE, which prevents successors from being processed.
+        
+        Only when the loop has completed all iterations (stopped=True AND index >= length)
+        should we allow the "done" output to be processed.
+        """
+        # Check if loop is truly done (stopped AND reached end)
+        is_stopped = self._is_stopped()
+        data_list = self._get_data_list()
+        current_index = self._get_index()
+        is_at_end = current_index >= len(data_list)
+        is_truly_done = is_stopped and is_at_end
+        
+        # If NOT done, stop the "done" output branch to prevent graph engine from processing it
+        # This must be called EVERY TIME during iterations to ensure the branch stays INACTIVE
+        if not is_truly_done:
+            # Mark the "done" output branch as INACTIVE to prevent graph engine from processing successors
+            # This is the key to preventing infinite iteration when "done" is connected to another component
+            if hasattr(self, "graph") and self.graph is not None and getattr(self, "_vertex", None):
+                try:
+                    self.stop("done")
+                    print(f"[LoopBackend] done_output: loop not done (stopped={is_stopped}, index={current_index}, length={len(data_list)}), stopped 'done' branch", flush=True)
+                except Exception as e:
+                    print(f"[LoopBackend] done_output: error stopping 'done' branch: {e}", flush=True)
+            # Return empty DataFrame (branch is already stopped, so successors won't be processed)
+            return DataFrame([])
+        
+        # Loop is truly done - reactivate the Loop vertex and "done" branch so successors can be processed
+        # This is critical: if the vertex/branch was previously stopped, we need to activate them
+        if hasattr(self, "graph") and self.graph is not None and getattr(self, "_vertex", None):
+            try:
+                # First, mark the Loop vertex itself as ACTIVE (in case it was marked INACTIVE)
+                from lfx.graph.vertex.base import VertexStates
+                if self._vertex.state == VertexStates.INACTIVE:
+                    self.graph.mark_vertex(self._vertex.id, "ACTIVE")
+                # Then activate the "done" branch
+                self.start("done")
+                print(f"[LoopBackend] done_output: reactivated Loop vertex and 'done' branch", flush=True)
+            except Exception as e:
+                print(f"[LoopBackend] done_output: error reactivating Loop vertex/branch: {e}", flush=True)
+        
+        # Return aggregated results and reset state
         self.initialize_data()
         serialized = self._get_aggregated()
         if not serialized:
@@ -532,6 +530,7 @@ class LoopComponent(Component):
         if not rows:
             return DataFrame([])
         data_objects = [self._deserialize_data(entry) for entry in rows]
+        print(f"[LoopBackend] done_output: loop truly done, returning {len(data_objects)} aggregated items", flush=True)
         return DataFrame(data_objects)
 
     def loop_variables(self):
@@ -567,7 +566,7 @@ class LoopComponent(Component):
         - Loop is already stopped
         - We've reached the end of items (index >= length) - ENFORCED STOP when "next" is connected
         """
-        # CRITICAL: First check if we've reached the end - ENFORCE STOP regardless of 'next' input
+        # First check if we've reached the end - ENFORCE STOP regardless of 'next' input
         # This must be checked BEFORE checking the 'next' input value
         # When "next" is connected, this prevents the graph engine from creating an infinite loop
         if self.evaluate_stop_loop():
@@ -594,7 +593,7 @@ class LoopComponent(Component):
             
             # Mark as stopped to prevent further processing
             self._set_stopped(True)
-            # CRITICAL: Mark the Loop vertex itself as INACTIVE to prevent graph engine from executing it again
+            # Mark the Loop vertex itself as INACTIVE to prevent graph engine from executing it again
             # This is necessary when "next" is connected, as the graph engine will keep calling item_output()
             # through the "next" connection even after we've stopped the "item" output branch
             if hasattr(self, "graph") and self.graph is not None and getattr(self, "_vertex", None):

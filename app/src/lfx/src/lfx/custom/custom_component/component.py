@@ -2025,7 +2025,7 @@ class Component(CustomComponent):
 
         # CRITICAL: Check stop conditions for LoopComponent BEFORE calling executor
         # This prevents unnecessary executor calls when the loop is already stopped
-        if self.__class__.__name__ == "LoopComponent" and output.method == "item_output":
+        if self.__class__.__name__ == "LoopComponent":
             # Check if loop is stopped by reading _attributes
             attrs = getattr(self, "_attributes", {}) or {}
             loop_state = attrs.get("__loop_state", {})
@@ -2044,18 +2044,74 @@ class Component(CustomComponent):
                         except (TypeError, AttributeError):
                             pass
                 
-                if is_stopped or current_index >= data_length:
-                    # Mark vertex as INACTIVE if available
+                # Handle item_output: stop if loop is stopped or at end
+                if output.method == "item_output":
+                    if is_stopped or current_index >= data_length:
+                        # CRITICAL: If we're at the end, set stopped flag BEFORE returning
+                        # This ensures done_output() can detect the loop is truly done
+                        if current_index >= data_length and not is_stopped:
+                            # Use the component's _set_stopped method if available (properly persists state)
+                            if hasattr(self, "_set_stopped"):
+                                try:
+                                    self._set_stopped(True)
+                                except Exception:
+                                    # Fallback: update state directly
+                                    if not isinstance(loop_state, dict):
+                                        loop_state = {}
+                                    loop_state["stopped"] = True
+                                    if "__loop_state" not in attrs:
+                                        attrs["__loop_state"] = {}
+                                    attrs["__loop_state"].update(loop_state)
+                                    self._attributes = attrs
+                        # Mark vertex as INACTIVE if available
+                        if hasattr(self, "graph") and self.graph is not None and getattr(self, "_vertex", None):
+                            try:
+                                self.graph.mark_vertex(self._vertex.id, "INACTIVE")
+                            except Exception:
+                                pass
+                        # Return empty Data immediately without calling executor
+                        result = Data(text="")
+                        result = output.apply_options(result)
+                        output.value = result
+                        return result
+                
+                # Handle done_output: only return results if loop is truly done
+                # During iterations, return empty DataFrame and stop the branch
+                elif output.method == "done_output":
+                    print(f"[LoopBackend] _get_output_result: Processing done_output for LoopComponent", flush=True)
+                    is_at_end = data_length > 0 and current_index >= data_length
+                    # Loop is truly done only if BOTH stopped AND at end
+                    # This prevents infinite activation - once executor resets state, is_stopped will be False
+                    is_truly_done = is_stopped and is_at_end
+                    
+                    print(f"[LoopBackend] done_output check: is_stopped={is_stopped}, current_index={current_index}, data_length={data_length}, is_at_end={is_at_end}, is_truly_done={is_truly_done}", flush=True)
+                    
+                    if not is_truly_done:
+                        # Loop is still running - return empty DataFrame and stop the branch
+                        # This ensures the result exists (prevents "Result not found" error)
+                        # but prevents successors from being processed
+                        if hasattr(self, "graph") and self.graph is not None and getattr(self, "_vertex", None):
+                            try:
+                                self.stop("done")
+                            except Exception:
+                                pass
+                        # Return empty DataFrame immediately without calling executor
+                        from lfx.schema.dataframe import DataFrame
+                        result = DataFrame([])
+                        result = output.apply_options(result)
+                        output.value = result
+                        return result
+                    # Loop is truly done - activate ONLY the "done" branch (NOT the Loop vertex itself)
+                    # Keeping the Loop vertex INACTIVE prevents it from being re-executed after state reset
+                    print(f"[LoopBackend] done_output: Loop is truly done, activating 'done' branch only", flush=True)
                     if hasattr(self, "graph") and self.graph is not None and getattr(self, "_vertex", None):
                         try:
-                            self.graph.mark_vertex(self._vertex.id, "INACTIVE")
-                        except Exception:
-                            pass
-                    # Return empty Data immediately without calling executor
-                    result = Data(text="")
-                    result = output.apply_options(result)
-                    output.value = result
-                    return result
+                            # Activate only the "done" branch - this marks successors as ACTIVE
+                            # Do NOT reactivate the Loop vertex itself - keep it INACTIVE to prevent re-execution
+                            self.start("done")
+                            print(f"[LoopBackend] done_output: Activated 'done' branch (Loop vertex remains INACTIVE)", flush=True)
+                        except Exception as e:
+                            print(f"[LoopBackend] done_output: Error activating 'done' branch: {e}", flush=True)
 
         try:
             # Always use executor node - local execution disabled
