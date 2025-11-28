@@ -12,12 +12,20 @@ from lfx.components._importing import import_mod
 
 if TYPE_CHECKING:
     from lfx.components.dfx.multiply import DFXMultiplyComponent
+    from lfx.components.dfx.embeddings import DFXEmbeddingsComponent
+    from lfx.components.dfx.export_embeddings import DFXExportEmbeddingsDataComponent
 
 _dynamic_imports = {
     "DFXMultiplyComponent": "multiply",
+    "DFXEmbeddingsComponent": "embeddings",
+    "DFXExportEmbeddingsDataComponent": "export_embeddings",
 }
 
-__all__ = ["DFXMultiplyComponent"]
+__all__ = [
+    "DFXMultiplyComponent",
+    "DFXEmbeddingsComponent",
+    "DFXExportEmbeddingsDataComponent",
+]
 
 
 def __getattr__(attr_name: str) -> Any:

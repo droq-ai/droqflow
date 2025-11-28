@@ -451,10 +451,28 @@ class Component(CustomComponent):
         if not isinstance(result, dict):
             return result
         
-        # Try to reconstruct Data or Message objects
+        # Try to reconstruct Data, Message, or Embeddings objects
         try:
             from lfx.schema.message import Message
             from lfx.schema.data import Data
+            
+            # Check if it's a serialized PrecomputedEmbeddings object
+            if result.get("type") == "PrecomputedEmbeddings" or result_type == "Embeddings":
+                vectors = result.get("vectors", [])
+                texts = result.get("texts", [])
+                # Reconstruct PrecomputedEmbeddings from serialized data
+                try:
+                    from lfx.components.dfx.embeddings import PrecomputedEmbeddings
+                    return PrecomputedEmbeddings(vectors=vectors, texts=texts)
+                except ImportError:
+                    # Fallback: try export_embeddings version
+                    try:
+                        from lfx.components.dfx.export_embeddings import PrecomputedEmbeddings
+                        return PrecomputedEmbeddings(
+                            [{"vector": v, "text": t} for v, t in zip(vectors, texts)]
+                        )
+                    except ImportError:
+                        pass
             
             # Check if it looks like a Message (has Message-specific fields)
             if result_type == "Message" or (
@@ -571,6 +589,68 @@ class Component(CustomComponent):
         # Handle list/tuple - recursively serialize items
         if isinstance(value, (list, tuple)):
             return [self._serialize_value(item) for item in value]
+        
+        # Handle Embeddings objects (PrecomputedEmbeddings from DFX components)
+        # This must come BEFORE model_dump check to ensure proper serialization
+        try:
+            from langchain.embeddings.base import Embeddings as _EmbeddingsBase
+        except ImportError:
+            try:
+                from langchain_core.embeddings import Embeddings as _EmbeddingsBase
+            except ImportError:
+                _EmbeddingsBase = None
+        
+        # Check for Embeddings by type name as well (for cases where import fails)
+        type_name = type(value).__name__
+        is_embeddings_type = type_name in ("PrecomputedEmbeddings", "Embeddings", "LocalPrecomputedEmbeddings")
+        is_embeddings_instance = _EmbeddingsBase and isinstance(value, _EmbeddingsBase)
+        
+        if is_embeddings_type or is_embeddings_instance:
+            logger.info(f"[SERIALIZE] 🎯 Serializing Embeddings object: {type_name}")
+            print(f"[SERIALIZE] 🎯 Serializing Embeddings object: {type_name}", flush=True)
+            # Check for PrecomputedEmbeddings-style attributes
+            vectors = getattr(value, "_vectors", None) or getattr(value, "vectors", None)
+            texts = getattr(value, "_texts", None) or getattr(value, "texts", None)
+            logger.info(f"[SERIALIZE] 🎯 vectors type: {type(vectors)}, texts type: {type(texts)}")
+            print(f"[SERIALIZE] 🎯 vectors type: {type(vectors)}, texts type: {type(texts)}", flush=True)
+            if vectors is not None:
+                # Convert to list if needed (handle property)
+                if callable(vectors):
+                    vectors = vectors()
+                if hasattr(vectors, 'tolist'):
+                    vectors = vectors.tolist()
+                texts_list = []
+                if texts is not None:
+                    if callable(texts):
+                        texts_list = texts()
+                    else:
+                        texts_list = list(texts) if texts else []
+                num_vectors = len(vectors) if vectors else 0
+                dimension = len(vectors[0]) if vectors and len(vectors) > 0 and vectors[0] else 0
+                logger.info(f"[SERIALIZE] 🎯 Serialized PrecomputedEmbeddings: {num_vectors} vectors, dimension {dimension}")
+                print(f"[SERIALIZE] 🎯 Serialized PrecomputedEmbeddings: {num_vectors} vectors, dimension {dimension}", flush=True)
+                return {
+                    "type": "PrecomputedEmbeddings",
+                    "vectors": list(vectors) if vectors else [],
+                    "texts": texts_list,
+                    "num_vectors": num_vectors,
+                    "dimension": dimension,
+                }
+            # Fallback: try model_dump if available
+            if hasattr(value, "model_dump"):
+                try:
+                    logger.info(f"[SERIALIZE] 🎯 Trying model_dump for Embeddings")
+                    print(f"[SERIALIZE] 🎯 Trying model_dump for Embeddings", flush=True)
+                    return self._serialize_value(value.model_dump())
+                except Exception as e:
+                    logger.warning(f"[SERIALIZE] model_dump failed: {e}")
+            # Last resort: return type marker
+            logger.warning(f"[SERIALIZE] ⚠️ Falling back to type marker for Embeddings")
+            print(f"[SERIALIZE] ⚠️ Falling back to type marker for Embeddings", flush=True)
+            return {
+                "type": "Embeddings",
+                "class": type_name,
+            }
         
         # Handle LangChain Tool objects - explicitly preserve metadata including _component_state
         from langchain_core.tools import BaseTool
@@ -911,6 +991,25 @@ class Component(CustomComponent):
                             if component_name == "AgentQL" and key == "api_key":
                                 print(f"[SERIALIZE] 🎯 AgentQL API KEY FOUND: {repr(value)}", flush=True)
                                 logger.info(f"[SERIALIZE] 🎯 AgentQL API KEY FOUND: {repr(value)}")
+        # Log all parameter keys and types for debugging
+        component_name = self.__class__.__name__
+        logger.info(f"[SERIALIZE] Component={component_name} all_parameters keys: {list(all_parameters.keys())}")
+        print(f"[SERIALIZE] Component={component_name} all_parameters keys: {list(all_parameters.keys())}", flush=True)
+        
+        # Check for embedding parameter specifically
+        if "embedding" in all_parameters:
+            emb_value = all_parameters["embedding"]
+            logger.info(f"[SERIALIZE] 📍 EMBEDDING FOUND: type={type(emb_value).__name__}, value={repr(emb_value)[:200]}")
+            print(f"[SERIALIZE] 📍 EMBEDDING FOUND: type={type(emb_value).__name__}, value={repr(emb_value)[:200]}", flush=True)
+        else:
+            logger.warning(f"[SERIALIZE] ⚠️ NO EMBEDDING in all_parameters for {component_name}")
+            print(f"[SERIALIZE] ⚠️ NO EMBEDDING in all_parameters for {component_name}", flush=True)
+            # Check if it exists as an attribute
+            if hasattr(self, "embedding"):
+                emb_attr = getattr(self, "embedding", None)
+                logger.info(f"[SERIALIZE] 📍 self.embedding exists: type={type(emb_attr).__name__}, value={repr(emb_attr)[:200]}")
+                print(f"[SERIALIZE] 📍 self.embedding exists: type={type(emb_attr).__name__}, value={repr(emb_attr)[:200]}", flush=True)
+        
         # Check if tools parameter exists and log its structure
         if "tools" in all_parameters:
             tools_value = all_parameters["tools"]
@@ -965,10 +1064,25 @@ class Component(CustomComponent):
             try:
                 # Get the current value of the input (may come from upstream component output)
                 input_value = input_obj.value
+                # Log embedding input specifically
+                if input_name == "embedding":
+                    logger.info(f"[SERIALIZE INPUT] 📍 embedding input: type={type(input_value).__name__}, value={repr(input_value)[:200]}")
+                    print(f"[SERIALIZE INPUT] 📍 embedding input: type={type(input_value).__name__}, value={repr(input_value)[:200]}", flush=True)
                 # Only serialize if it's not UNDEFINED and not a Component reference
                 if input_value != UNDEFINED and not isinstance(input_value, Component):
-                    serialized_input_values[input_name] = self._serialize_value(input_value)
-            except Exception:
+                    serialized_value = self._serialize_value(input_value)
+                    serialized_input_values[input_name] = serialized_value
+                    # Log serialized embedding
+                    if input_name == "embedding":
+                        logger.info(f"[SERIALIZE INPUT] 📍 embedding SERIALIZED: type={type(serialized_value).__name__}, value={repr(serialized_value)[:300]}")
+                        print(f"[SERIALIZE INPUT] 📍 embedding SERIALIZED: type={type(serialized_value).__name__}, value={repr(serialized_value)[:300]}", flush=True)
+                elif input_name == "embedding":
+                    logger.warning(f"[SERIALIZE INPUT] ⚠️ embedding SKIPPED: is_undefined={input_value == UNDEFINED}, is_component={isinstance(input_value, Component)}")
+                    print(f"[SERIALIZE INPUT] ⚠️ embedding SKIPPED: is_undefined={input_value == UNDEFINED}, is_component={isinstance(input_value, Component)}", flush=True)
+            except Exception as e:
+                if input_name == "embedding":
+                    logger.error(f"[SERIALIZE INPUT] ❌ embedding ERROR: {e}")
+                    print(f"[SERIALIZE INPUT] ❌ embedding ERROR: {e}", flush=True)
                 pass
         
         stream_topic = self._build_stream_topic()
@@ -1072,9 +1186,11 @@ class Component(CustomComponent):
         component_class_name = self.__class__.__name__
         try:
             executor_url = await self._discover_executor_node(component_class_name)
+            logger.info(f"[EXECUTOR] Discovered URL for {component_class_name}: {executor_url}")
         except RuntimeError as e:
             # Fallback to environment variable if registry discovery fails
             executor_url = os.getenv("LANGFLOW_EXECUTOR_NODE_URL", "http://localhost:8000")
+            logger.warning(f"[EXECUTOR] Discovery failed for {component_class_name}, fallback to: {executor_url} (error: {e})")
             if not executor_url:
                 raise ValueError(
                     "Cannot determine executor node. Registry discovery failed and "
@@ -1098,8 +1214,8 @@ class Component(CustomComponent):
             "message_id": message_id,  # Send message_id to executor so it can use it when publishing
         }
 
-        # Call executor API
-        async with httpx.AsyncClient(timeout=timeout + 10) as client:
+        # Call executor API (use timeout + small buffer for HTTP overhead)
+        async with httpx.AsyncClient(timeout=timeout + 5) as client:
             try:
                 response = await client.post(
                     f"{executor_url.rstrip('/')}/api/v1/execute", json=payload
@@ -1140,9 +1256,9 @@ class Component(CustomComponent):
                 
                 try:
                     # Calculate NATS consumption timeout based on overall timeout
-                    # Reserve time for HTTP request + execution, but ensure we wait long enough
-                    # For long-running operations like AgentQL (30+ seconds), we need a longer NATS timeout
-                    nats_timeout = max(timeout - 5.0, 60.0)  # At least 60 seconds, or timeout - 5 seconds buffer
+                    # Use most of the remaining timeout for NATS, with small buffer
+                    # Minimum 5 seconds for NATS to have time to consume
+                    nats_timeout = max(timeout - 1.0, 5.0)
                     
                     # Consume the exact message by message_id
                     consumed = await self.consume_stream_messages(
@@ -2115,14 +2231,13 @@ class Component(CustomComponent):
 
         try:
             # Always use executor node - local execution disabled
-            # Use a longer timeout for remote executor calls (AgentQL can take 30+ seconds)
-            # Default to 120 seconds, but allow component-specific timeouts
-            executor_timeout = getattr(self, "timeout", 120)
+            # Default to 10 seconds, allow component-specific timeouts
+            executor_timeout = getattr(self, "timeout", 10)
             if isinstance(executor_timeout, (int, float)) and executor_timeout > 0:
-                # Use component timeout + buffer, but minimum 60 seconds
-                timeout_seconds = max(int(executor_timeout) + 30, 60)
+                # Use component timeout + small buffer, minimum 10 seconds
+                timeout_seconds = max(int(executor_timeout) + 5, 10)
             else:
-                timeout_seconds = 120  # Default 2 minutes for long-running operations
+                timeout_seconds = 10  # Default 10 seconds
             
             result = await self._execute_via_executor_api(
                 method_name=output.method, is_async=is_async, timeout=timeout_seconds
