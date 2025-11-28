@@ -1,3 +1,5 @@
+import hashlib
+import json
 from typing import List
 from langchain.embeddings.base import Embeddings
 from langchain_qdrant import QdrantVectorStore
@@ -14,6 +16,33 @@ from lfx.io import (
     StrInput,
 )
 from lfx.schema.data import Data
+
+
+def generate_content_hash(data: dict) -> str:
+    """Generate deterministic hash from all content except embeddings.
+    
+    This creates a content-addressable ID - same content always produces
+    the same hash, enabling automatic deduplication on upsert.
+    
+    Args:
+        data: Dictionary containing document data
+        
+    Returns:
+        32-character hex hash suitable for use as Qdrant point ID
+    """
+    # Copy data and remove embedding-related fields (they're representations, not identity)
+    content = {k: v for k, v in data.items() 
+               if k not in ("embeddings", "embedding", "vector", "vectors", "model")}
+    
+    # Sort keys for deterministic serialization
+    try:
+        serialized = json.dumps(content, sort_keys=True, default=str, ensure_ascii=False)
+    except (TypeError, ValueError):
+        # Fallback: convert to string representation
+        serialized = str(sorted(content.items()))
+    
+    # SHA256 hash, truncated to 32 chars
+    return hashlib.sha256(serialized.encode('utf-8')).hexdigest()[:32]
 
 
 class PrecomputedEmbeddingsFromData(Embeddings):
@@ -157,12 +186,29 @@ class QdrantVectorStoreComponent(LCVectorStoreComponent):
         # Convert DataFrame to Data if needed using parent's method
         self.ingest_data = self._prepare_ingest_data()
 
-        documents = []
+        # Extract texts, metadatas, and generate content-based IDs for deduplication
+        texts = []
+        metadatas = []
+        content_ids = []
+        
         for _input in self.ingest_data or []:
             if isinstance(_input, Data):
-                documents.append(_input.to_lc_document())
+                doc = _input.to_lc_document()
+                data_dict = _input.data if hasattr(_input, 'data') else {}
+            elif isinstance(_input, dict):
+                doc_text = _input.get("text", _input.get("page_content", str(_input)))
+                doc = type('Doc', (), {'page_content': doc_text, 'metadata': _input})()
+                data_dict = _input
             else:
-                documents.append(_input)
+                continue
+            
+            texts.append(doc.page_content)
+            metadatas.append(doc.metadata if hasattr(doc, 'metadata') else {})
+            
+            # Generate content hash for deduplication
+            # Use the full data dict (which includes all fields except embeddings)
+            content_id = generate_content_hash(data_dict)
+            content_ids.append(content_id)
 
         # If no valid embedding model, try to extract pre-computed embeddings from data
         embedding_model = self.embedding
@@ -198,11 +244,14 @@ class QdrantVectorStoreComponent(LCVectorStoreComponent):
         # Filter out None values but KEEP False values
         connection_kwargs = {k: v for k, v in connection_kwargs.items() if v is not None}
         
-        if documents:
-            # Use from_documents to create collection and add documents
-            vector_store = QdrantVectorStore.from_documents(
-                documents,
+        if texts:
+            # Use from_texts with content-based IDs for automatic deduplication
+            # Same content = same ID = upsert instead of duplicate
+            vector_store = QdrantVectorStore.from_texts(
+                texts=texts,
                 embedding=embedding_model,
+                metadatas=metadatas,
+                ids=content_ids,  # Content-based IDs for deduplication
                 collection_name=self.collection_name,
                 content_payload_key=self.content_payload_key,
                 metadata_payload_key=self.metadata_payload_key,
