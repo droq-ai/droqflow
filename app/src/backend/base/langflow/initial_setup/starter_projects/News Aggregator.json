@@ -1867,7 +1867,7 @@
                   },
                   {
                     "name": "google",
-                    "version": "0.8.5"
+                    "version": "5.29.5"
                   },
                   {
                     "name": "googleapiclient",

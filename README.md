@@ -35,3 +35,4 @@ python sdk/run.py stop
 - Kubernetes cluster
 - `kubectl` configured
 - Docker
+[dfx-base-node-template-py](../dfx-base-node-template-py)

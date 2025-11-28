@@ -25,17 +25,30 @@ echo "Starting PostgreSQL container..."
 
 cd app/docker_example
 
+# Check if docker-compose or docker compose command is available
+if command -v docker-compose >/dev/null 2>&1; then
+    DOCKER_COMPOSE_CMD="docker-compose"
+elif docker compose version >/dev/null 2>&1; then
+    DOCKER_COMPOSE_CMD="docker compose"
+else
+    echo "❌ Neither docker-compose nor docker compose is available!"
+    echo "Please install Docker Compose and try again."
+    exit 1
+fi
+
+echo "Using command: $DOCKER_COMPOSE_CMD"
+
 # Stop the postgres container if it's running
 echo "Stopping existing PostgreSQL container (if any)..."
-docker-compose down postgres 2>/dev/null || true
+$DOCKER_COMPOSE_CMD down postgres 2>/dev/null || true
 
 # Start the postgres container
 echo "Starting PostgreSQL container..."
-if docker-compose up -d postgres; then
+if $DOCKER_COMPOSE_CMD up -d postgres; then
     # Wait a moment for it to start
     echo "Waiting for PostgreSQL to be ready..."
     sleep 5
-    
+
     # Check if it's running
     if docker ps --filter "name=docker_example-postgres" --format "{{.Names}}" | grep -q "docker_example-postgres"; then
         echo ""
@@ -49,12 +62,12 @@ if docker-compose up -d postgres; then
         echo "You can now restart your backend server."
     else
         echo "❌ Container started but is not running. Check logs with:"
-        echo "   docker-compose logs postgres"
+        echo "   $DOCKER_COMPOSE_CMD logs postgres"
         exit 1
     fi
 else
     echo "❌ Failed to start PostgreSQL container"
-    echo "Check logs with: docker-compose logs postgres"
+    echo "Check logs with: $DOCKER_COMPOSE_CMD logs postgres"
     exit 1
 fi
 
