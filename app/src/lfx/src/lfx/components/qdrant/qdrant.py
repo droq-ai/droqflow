@@ -275,6 +275,21 @@ class QdrantVectorStoreComponent(LCVectorStoreComponent):
 
         if self.search_query and isinstance(self.search_query, str) and self.search_query.strip():
             try:
+                # Check if we're using PrecomputedEmbeddingsFromData (no real embedding model)
+                embedding_model = self.embedding
+                if not isinstance(embedding_model, Embeddings):
+                    extracted = PrecomputedEmbeddingsFromData(self.ingest_data or [])
+                    if extracted.has_embeddings():
+                        import logging
+                        logger = logging.getLogger(__name__)
+                        logger.warning(
+                            f"[Qdrant Search] ⚠️ No embedding model connected! "
+                            f"Using pre-computed embeddings from data. "
+                            f"Search query '{self.search_query}' will NOT be properly embedded - "
+                            f"results may be irrelevant. "
+                            f"Please connect the SAME embedding model used during ingestion."
+                        )
+                
                 docs = vector_store.similarity_search(
                     query=self.search_query,
                     k=self.number_of_results,
