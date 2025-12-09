@@ -1,0 +1,50 @@
+{
+  "did": "did:droq:source:sourc-2-c0a6be26ab55999a",
+  "publicKey": "IrsEE3DlYi+IDdhnbH0Z+srdFOo0Wt8JKE2KJY6Ip9M=",
+  "privateKey": "5O7zZMCT9k1zlXmHCXEARrC/CPsEUM9G8NXghBXvGcw=",
+  "streams": {
+    "subscribe": [],
+    "publish": [
+      "streams.droq.flow-202.local.public.agent.sourc-2.out"
+    ]
+  },
+  "permissions": {
+    "read": [],
+    "write": [
+      "streams.droq.flow-202.local.public.agent.sourc-2.out"
+    ]
+  },
+  "dependencies": {
+    "external": [
+      {
+        "type": "nats",
+        "cluster": "local",
+        "stream": "streams.droq.flow-202.local.public.agent.sourc-2.out"
+      },
+      {
+        "type": "did-resolver",
+        "endpoint": "https://did.registry.droq.ai"
+      }
+    ]
+  },
+  "config": {
+    "description": "Random data generator source sourc-2",
+    "docker_image": "droq/sourc-2:v1",
+    "generator": "random_integer",
+    "range": [
+      1,
+      50
+    ],
+    "interval_ms": 1000,
+    "locality": "local",
+    "remote_endpoint": "nats://droq-nats-server:4222"
+  },
+  "source_code": {
+    "path": "./agents/source",
+    "type": "local",
+    "docker": {
+      "type": "file",
+      "dockerfile": "./agents/source/Dockerfile"
+    }
+  }
+}

@@ -1,0 +1,527 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dapr-dashboard
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dapr-dashboard-reader
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  - services
+  - endpoints
+  - namespaces
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - replicasets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - dapr.io
+  resources:
+  - components
+  - configurations
+  - subscriptions
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dapr-dashboard-reader-droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dapr-dashboard-reader
+subjects:
+- kind: ServiceAccount
+  name: dapr-dashboard
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dapr-dashboard-reader
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  - services
+  - endpoints
+  - namespaces
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - replicasets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - dapr.io
+  resources:
+  - components
+  - configurations
+  - subscriptions
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dapr-dashboard-reader-droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dapr-dashboard-reader
+subjects:
+- kind: ServiceAccount
+  name: dapr-dashboard
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alloy
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: alloy
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  - nodes/proxy
+  - services
+  - endpoints
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - pods/log
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - apps
+  resources:
+  - replicasets
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: alloy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: alloy
+subjects:
+- kind: ServiceAccount
+  name: alloy
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-nats-server
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-nats-server
+  template:
+    metadata:
+      labels:
+        app: droq-nats-server
+    spec:
+      containers:
+      - command:
+        - nats-server
+        - --jetstream
+        - --config
+        - /etc/nats/nats.conf
+        image: nats:2.10-alpine
+        name: nats
+        ports:
+        - containerPort: 4222
+        - containerPort: 8222
+        - containerPort: 6222
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+        volumeMounts:
+        - mountPath: /etc/nats
+          name: nats-config
+      volumes:
+      - configMap:
+          name: nats-config
+        name: nats-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-nats-server
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  ports:
+  - name: client
+    port: 4222
+    targetPort: 4222
+  - name: monitor
+    port: 8222
+    targetPort: 8222
+  - name: cluster
+    port: 6222
+    targetPort: 6222
+  selector:
+    app: droq-nats-server
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-redis
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-redis
+  template:
+    metadata:
+      labels:
+        app: droq-redis
+    spec:
+      containers:
+      - image: redis:7-alpine
+        name: redis
+        ports:
+        - containerPort: 6379
+        resources:
+          limits:
+            cpu: 200m
+            memory: 256Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-redis
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  ports:
+  - port: 6379
+    targetPort: 6379
+  selector:
+    app: droq-redis
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: droq-zipkin
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: droq-zipkin
+  template:
+    metadata:
+      labels:
+        app: droq-zipkin
+    spec:
+      containers:
+      - image: openzipkin/zipkin:latest
+        name: zipkin
+        ports:
+        - containerPort: 9411
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 200m
+            memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: droq-zipkin
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  ports:
+  - port: 9411
+    targetPort: 9411
+  selector:
+    app: droq-zipkin
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: dapr-dashboard
+  name: dapr-dashboard
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dapr-dashboard
+  template:
+    metadata:
+      labels:
+        app: dapr-dashboard
+    spec:
+      containers:
+      - env:
+        - name: KUBERNETES_NAMESPACE
+          value: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+        - name: DAPR_CONTROLPLANE_NAMESPACE
+          value: dapr-system
+        image: daprio/dashboard:latest
+        name: dapr-dashboard
+        ports:
+        - containerPort: 8080
+        resources:
+          limits:
+            cpu: 200m
+            memory: 256Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+      serviceAccountName: dapr-dashboard
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dapr-dashboard
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  ports:
+  - nodePort: 30808
+    port: 8080
+    targetPort: 8080
+  selector:
+    app: dapr-dashboard
+  type: NodePort
+---
+apiVersion: v1
+data:
+  loki.yml: "auth_enabled: false\nserver:\n  http_listen_port: 3100\ncommon:\n  path_prefix:\
+    \ /loki\n  storage:\n    filesystem:\n      chunks_directory: /loki/chunks\n \
+    \     rules_directory: /loki/rules\n  replication_factor: 1\n  ring:\n    kvstore:\n\
+    \      store: inmemory\nschema_config:\n  configs:\n  - from: 2020-10-24\n   \
+    \ store: tsdb\n    object_store: filesystem\n    schema: v13\n    index:\n   \
+    \   prefix: index_\n      period: 24h\nlimits_config:\n  reject_old_samples: false\n\
+    \  reject_old_samples_max_age: 0\n  max_streams_per_user: 0\n  max_line_size:\
+    \ 256000\n"
+kind: ConfigMap
+metadata:
+  name: loki-config
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loki
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: loki
+  template:
+    metadata:
+      labels:
+        app: loki
+    spec:
+      containers:
+      - args:
+        - -config.file=/etc/loki/loki.yml
+        - -config.expand-env=true
+        image: grafana/loki:latest
+        name: loki
+        ports:
+        - containerPort: 3100
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 200m
+            memory: 256Mi
+        volumeMounts:
+        - mountPath: /etc/loki
+          name: loki-config
+        - mountPath: /loki
+          name: loki-storage
+      volumes:
+      - configMap:
+          name: loki-config
+        name: loki-config
+      - emptyDir: {}
+        name: loki-storage
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  ports:
+  - nodePort: 30310
+    port: 3100
+    targetPort: 3100
+  selector:
+    app: loki
+  type: NodePort
+---
+apiVersion: v1
+data:
+  config.river: "logging {\n  level = \"info\"\n}\n\nloki.write \"local\" {\n  endpoint\
+    \ {\n    url = \"http://loki:3100/loki/api/v1/push\"\n  }\n}\n\ndiscovery.kubernetes\
+    \ \"pods\" {\n  role = \"pod\"\n  namespaces {\n    names = [\"droq-53893275-56bc-4282-852f-180a95e57a5f-New\
+    \ Flow\"]\n  }\n}\n\nloki.source.kubernetes \"pods\" {\n  targets = discovery.kubernetes.pods.targets\n\
+    \  forward_to = [loki.write.local.receiver]\n}\n"
+kind: ConfigMap
+metadata:
+  name: alloy-config
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: alloy
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  selector:
+    matchLabels:
+      app: alloy
+  template:
+    metadata:
+      labels:
+        app: alloy
+    spec:
+      containers:
+      - args:
+        - run
+        - --server.http.listen-addr=0.0.0.0:8080
+        - --storage.path=/var/lib/alloy/data
+        - /etc/alloy/config.river
+        image: grafana/alloy:latest
+        name: alloy
+        ports:
+        - containerPort: 8080
+        resources:
+          limits:
+            cpu: 200m
+            memory: 256Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+        volumeMounts:
+        - mountPath: /etc/alloy
+          name: config
+        - mountPath: /var/lib/alloy
+          name: varlib
+        - mountPath: /var/log
+          name: varlog
+          readOnly: true
+      serviceAccountName: alloy
+      tolerations:
+      - effect: NoSchedule
+        operator: Exists
+      volumes:
+      - configMap:
+          name: alloy-config
+        name: config
+      - emptyDir: {}
+        name: varlib
+      - hostPath:
+          path: /var/log
+        name: varlog
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+      - env:
+        - name: GF_SECURITY_ADMIN_PASSWORD
+          value: admin
+        image: grafana/grafana:latest
+        name: grafana
+        ports:
+        - containerPort: 3000
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 200m
+            memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
+spec:
+  ports:
+  - nodePort: 30140
+    port: 3000
+    targetPort: 3000
+  selector:
+    app: grafana
+  type: NodePort

@@ -1,0 +1,832 @@
+{
+  "nodes": [
+    {
+      "id": "Compute-eoVJ2",
+      "type": "genericNode",
+      "position": {
+        "x": 123.20841022458723,
+        "y": 208.82700717934787
+      },
+      "data": {
+        "node": {
+          "base_classes": [
+            "Message"
+          ],
+          "beta": false,
+          "conditional_paths": [],
+          "custom_fields": {},
+          "description": "Processes input data streams with computational and agentic operations",
+          "display_name": "Compute",
+          "documentation": "https://docs.droq.ai/components/compute",
+          "edited": false,
+          "field_order": [
+            "agent_llm",
+            "max_tokens",
+            "model_kwargs",
+            "model_name",
+            "openai_api_base",
+            "api_key",
+            "temperature",
+            "seed",
+            "max_retries",
+            "timeout",
+            "system_prompt",
+            "context_id",
+            "n_messages",
+            "format_instructions",
+            "output_schema",
+            "tools",
+            "input_value",
+            "handle_parsing_errors",
+            "verbose",
+            "max_iterations",
+            "agent_description",
+            "add_current_date_tool"
+          ],
+          "frozen": false,
+          "icon": "Cpu",
+          "legacy": false,
+          "metadata": {
+            "droq_enabled": true,
+            "droq_type": "compute",
+            "category": "droq"
+          },
+          "minimized": false,
+          "output_types": [
+            "Data"
+          ],
+          "outputs": [
+            {
+              "types": [
+                "Data"
+              ],
+              "selected": "Data",
+              "name": "output",
+              "display_name": "Output"
+            }
+          ],
+          "pinned": false,
+          "template": {
+            "name": {
+              "display_name": "Name",
+              "name": "name",
+              "type": "str",
+              "value": "",
+              "required": true,
+              "list": false,
+              "show": false,
+              "readonly": false
+            },
+            "description": {
+              "display_name": "Description",
+              "name": "description",
+              "type": "str",
+              "value": "Droq compute component",
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": false
+            },
+            "_droq_type": {
+              "display_name": "Droq Type",
+              "name": "_droq_type",
+              "type": "str",
+              "value": "compute",
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": true,
+              "advanced": true
+            },
+            "_droq_enabled": {
+              "display_name": "Droq Enabled",
+              "name": "_droq_enabled",
+              "type": "bool",
+              "value": true,
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": true,
+              "advanced": true
+            },
+            "metadata": {
+              "display_name": "Metadata",
+              "name": "metadata",
+              "type": "dict",
+              "value": {
+                "droq_enabled": true,
+                "droq_type": "compute",
+                "category": "droq"
+              },
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": true,
+              "advanced": true
+            },
+            "input_count": {
+              "display_name": "Number of Inputs",
+              "name": "input_count",
+              "type": "str",
+              "value": "2",
+              "required": true,
+              "list": false,
+              "show": true,
+              "readonly": false,
+              "options": [
+                "1",
+                "2",
+                "3",
+                "4",
+                "5",
+                "6",
+                "7",
+                "8",
+                "9",
+                "10"
+              ],
+              "info": "Number of input streams for this compute node. Each input will appear as a separate input handle on the node. Connect sources to these input handles."
+            },
+            "use_source_code": {
+              "display_name": "Use Source Code",
+              "name": "use_source_code",
+              "type": "bool",
+              "value": false,
+              "required": false,
+              "list": false,
+              "show": true,
+              "readonly": false,
+              "info": "Toggle to use source code (dockerfile) instead of predefined docker image"
+            },
+            "docker_image": {
+              "display_name": "Docker Image",
+              "name": "docker_image",
+              "type": "str",
+              "value": "droq-multiply:latest",
+              "required": true,
+              "list": false,
+              "show": true,
+              "readonly": false,
+              "combobox": true,
+              "options": [
+                "droq-sum:latest",
+                "droq-divide:latest",
+                "droq-modulo:latest",
+                "droq-multiply:latest"
+              ],
+              "info": "Select from available docker images for the compute node"
+            },
+            "source_code": {
+              "display_name": "Source Code",
+              "name": "source_code",
+              "type": "dict",
+              "value": {
+                "path": "./agents/compute",
+                "type": "local",
+                "docker": {
+                  "type": "file",
+                  "dockerfile": "./agents/compute/Dockerfile"
+                }
+              },
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": false,
+              "info": "Source code path with Dockerfile for building the compute agent"
+            },
+            "parameters": {
+              "display_name": "Parameters",
+              "name": "parameters",
+              "type": "str",
+              "value": [],
+              "required": false,
+              "list": true,
+              "show": true,
+              "readonly": false,
+              "input_types": [],
+              "info": "Environment variables and parameters needed to run this compute node. Add values. Each value supports Langflow global variables - use the variable picker dropdown."
+            },
+            "input1": {
+              "display_name": "Input 1",
+              "name": "input1",
+              "type": "str",
+              "value": "",
+              "required": true,
+              "list": false,
+              "show": true,
+              "readonly": false,
+              "input_types": [
+                "Data"
+              ],
+              "info": "Input stream 1 topic (automatically determined from connection)"
+            },
+            "input2": {
+              "display_name": "Input 2",
+              "name": "input2",
+              "type": "str",
+              "value": "",
+              "required": false,
+              "list": false,
+              "show": true,
+              "readonly": false,
+              "input_types": [
+                "Data"
+              ],
+              "info": "Input stream 2 topic (automatically determined from connection)"
+            }
+          },
+          "tool_mode": false,
+          "name": "Compute",
+          "type": "Compute",
+          "id": "Compute",
+          "input_types": [
+            "Data"
+          ]
+        },
+        "showNode": false,
+        "type": "Compute",
+        "id": "Compute-eoVJ2"
+      },
+      "selected": false,
+      "measured": {
+        "width": 192,
+        "height": 48
+      },
+      "dragging": false
+    },
+    {
+      "id": "Stream Source-fWMzF",
+      "type": "genericNode",
+      "position": {
+        "x": -168.64326413957048,
+        "y": 171.26256441442814
+      },
+      "data": {
+        "node": {
+          "base_classes": [
+            "Data"
+          ],
+          "beta": false,
+          "conditional_paths": [],
+          "custom_fields": {},
+          "description": "Collects data streams from various sources",
+          "display_name": "Stream Source",
+          "documentation": "https://docs.droq.ai/components/stream-source",
+          "edited": false,
+          "field_order": [
+            "url_input",
+            "curl_input",
+            "method",
+            "mode",
+            "query_params",
+            "body",
+            "headers",
+            "timeout",
+            "follow_redirects",
+            "save_to_file",
+            "include_httpx_metadata"
+          ],
+          "frozen": false,
+          "icon": "Database",
+          "legacy": false,
+          "metadata": {
+            "droq_enabled": true,
+            "droq_type": "stream-source",
+            "category": "droq"
+          },
+          "minimized": false,
+          "output_types": [
+            "Data"
+          ],
+          "outputs": [
+            {
+              "types": [
+                "Data"
+              ],
+              "selected": "Data",
+              "name": "output",
+              "display_name": "Output"
+            }
+          ],
+          "pinned": false,
+          "template": {
+            "name": {
+              "display_name": "Name",
+              "name": "name",
+              "type": "str",
+              "value": "",
+              "required": true,
+              "list": false,
+              "show": false,
+              "readonly": false
+            },
+            "description": {
+              "display_name": "Description",
+              "name": "description",
+              "type": "str",
+              "value": "Droq stream-source component",
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": false
+            },
+            "_droq_type": {
+              "display_name": "Droq Type",
+              "name": "_droq_type",
+              "type": "str",
+              "value": "stream-source",
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": true,
+              "advanced": true
+            },
+            "_droq_enabled": {
+              "display_name": "Droq Enabled",
+              "name": "_droq_enabled",
+              "type": "bool",
+              "value": true,
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": true,
+              "advanced": true
+            },
+            "metadata": {
+              "display_name": "Metadata",
+              "name": "metadata",
+              "type": "dict",
+              "value": {
+                "droq_enabled": true,
+                "droq_type": "stream-source",
+                "category": "droq"
+              },
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": true,
+              "advanced": true
+            },
+            "use_docker_image": {
+              "display_name": "Use Docker Image",
+              "name": "use_docker_image",
+              "type": "bool",
+              "value": true,
+              "required": false,
+              "list": false,
+              "show": true,
+              "readonly": false,
+              "info": "Toggle to use a Docker image directly, or untoggle to use a Dockerfile path"
+            },
+            "docker_image": {
+              "display_name": "Docker Image",
+              "name": "docker_image",
+              "type": "str",
+              "value": "droq/source-node-random-gen:latest",
+              "required": false,
+              "list": false,
+              "show": true,
+              "advanced": false,
+              "readonly": false,
+              "combobox": true,
+              "options": [
+                "droq/source-node-api:latest",
+                "droq/source-node-db:latest",
+                "droq/source-node-random-gen:latest"
+              ],
+              "info": "Select a Docker image for the source node: droq/source-node-api:latest (API calls/curl), droq/source-node-db:latest (database queries), or droq/source-node-random-gen:latest (random data generator)"
+            },
+            "dockerfile_path": {
+              "display_name": "Dockerfile Path",
+              "name": "dockerfile_path",
+              "type": "str",
+              "value": "./agents/source/Dockerfile",
+              "required": false,
+              "list": false,
+              "show": false,
+              "advanced": false,
+              "readonly": false,
+              "info": "Path to the Dockerfile for building the source agent (e.g., ./agents/source/Dockerfile)"
+            },
+            "parameters": {
+              "display_name": "Parameters",
+              "name": "parameters",
+              "type": "str",
+              "value": [],
+              "required": false,
+              "list": true,
+              "show": true,
+              "readonly": false,
+              "input_types": [],
+              "info": "Environment variables and parameters needed to run this source node. Each value supports Langflow global variables - use the variable picker dropdown.\n\nRequired parameters by Docker Image:\n\u2022 droq/source-node-api: URL (API endpoint), method (GET/POST/PATCH/PUT/DELETE) OR curl_command, headers (optional), api_key (optional)\n\u2022 droq/source-node-db: database_url (connection string), sql_query (SQL query to execute)\n\nAdd each parameter value using the + button. Use global variables for sensitive values like API keys and database credentials."
+            }
+          },
+          "tool_mode": false,
+          "name": "Stream Source",
+          "type": "Stream Source",
+          "id": "Stream Source",
+          "input_types": [
+            "Data"
+          ]
+        },
+        "showNode": false,
+        "type": "Stream Source",
+        "id": "Stream Source-fWMzF"
+      },
+      "selected": false,
+      "measured": {
+        "width": 192,
+        "height": 48
+      },
+      "dragging": false
+    },
+    {
+      "id": "Stream Sink-cZ8Oj",
+      "type": "genericNode",
+      "position": {
+        "x": 446.44141077660055,
+        "y": 208.35083395785162
+      },
+      "data": {
+        "node": {
+          "base_classes": [
+            "Data"
+          ],
+          "beta": false,
+          "conditional_paths": [],
+          "custom_fields": {},
+          "description": "Consumes and processes data streams for output or storage",
+          "display_name": "Stream Sink",
+          "documentation": "https://docs.droq.ai/components/stream-sink",
+          "edited": false,
+          "field_order": [
+            "url_input",
+            "curl_input",
+            "method",
+            "mode",
+            "query_params",
+            "body",
+            "headers",
+            "timeout",
+            "follow_redirects",
+            "save_to_file",
+            "include_httpx_metadata"
+          ],
+          "frozen": false,
+          "icon": "Database",
+          "legacy": false,
+          "metadata": {
+            "droq_enabled": true,
+            "droq_type": "stream-sink",
+            "category": "droq"
+          },
+          "minimized": false,
+          "output_types": [
+            "Data"
+          ],
+          "outputs": [],
+          "pinned": false,
+          "template": {
+            "inputs": {
+              "display_name": "Input Streams",
+              "name": "inputs",
+              "type": "list",
+              "value": [],
+              "required": true,
+              "list": true,
+              "show": true,
+              "readonly": false,
+              "input_types": [
+                "Data"
+              ],
+              "info": "List of input stream topics/names to consume"
+            },
+            "type": {
+              "display_name": "Type",
+              "name": "type",
+              "type": "str",
+              "value": "console",
+              "options": [
+                "console",
+                "database",
+                "metrics"
+              ],
+              "required": true,
+              "list": false,
+              "show": true,
+              "readonly": false,
+              "info": "Sink type (console, database, metrics)"
+            },
+            "encryption": {
+              "display_name": "Encryption",
+              "name": "encryption",
+              "type": "bool",
+              "value": false,
+              "required": false,
+              "list": false,
+              "show": true,
+              "readonly": false,
+              "info": "Enable encryption for this sink"
+            }
+          },
+          "tool_mode": false,
+          "name": "Stream Sink",
+          "type": "Stream Sink",
+          "id": "Stream Sink",
+          "input_types": [
+            "Data"
+          ]
+        },
+        "showNode": false,
+        "type": "Stream Sink",
+        "id": "Stream Sink-cZ8Oj"
+      },
+      "selected": false,
+      "measured": {
+        "width": 192,
+        "height": 64
+      },
+      "dragging": false
+    },
+    {
+      "id": "Stream Source-OMqT5",
+      "type": "genericNode",
+      "position": {
+        "x": -175.43186171016066,
+        "y": 253.66797103823842
+      },
+      "data": {
+        "node": {
+          "base_classes": [
+            "Data"
+          ],
+          "beta": false,
+          "conditional_paths": [],
+          "custom_fields": {},
+          "description": "Collects data streams from various sources",
+          "display_name": "Stream Source",
+          "documentation": "https://docs.droq.ai/components/stream-source",
+          "edited": false,
+          "field_order": [
+            "url_input",
+            "curl_input",
+            "method",
+            "mode",
+            "query_params",
+            "body",
+            "headers",
+            "timeout",
+            "follow_redirects",
+            "save_to_file",
+            "include_httpx_metadata"
+          ],
+          "frozen": false,
+          "icon": "Database",
+          "legacy": false,
+          "metadata": {
+            "droq_enabled": true,
+            "droq_type": "stream-source",
+            "category": "droq"
+          },
+          "minimized": false,
+          "output_types": [
+            "Data"
+          ],
+          "outputs": [
+            {
+              "types": [
+                "Data"
+              ],
+              "selected": "Data",
+              "name": "output",
+              "display_name": "Output"
+            }
+          ],
+          "pinned": false,
+          "template": {
+            "name": {
+              "display_name": "Name",
+              "name": "name",
+              "type": "str",
+              "value": "",
+              "required": true,
+              "list": false,
+              "show": false,
+              "readonly": false
+            },
+            "description": {
+              "display_name": "Description",
+              "name": "description",
+              "type": "str",
+              "value": "Droq stream-source component",
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": false
+            },
+            "_droq_type": {
+              "display_name": "Droq Type",
+              "name": "_droq_type",
+              "type": "str",
+              "value": "stream-source",
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": true,
+              "advanced": true
+            },
+            "_droq_enabled": {
+              "display_name": "Droq Enabled",
+              "name": "_droq_enabled",
+              "type": "bool",
+              "value": true,
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": true,
+              "advanced": true
+            },
+            "metadata": {
+              "display_name": "Metadata",
+              "name": "metadata",
+              "type": "dict",
+              "value": {
+                "droq_enabled": true,
+                "droq_type": "stream-source",
+                "category": "droq"
+              },
+              "required": false,
+              "list": false,
+              "show": false,
+              "readonly": true,
+              "advanced": true
+            },
+            "use_docker_image": {
+              "display_name": "Use Docker Image",
+              "name": "use_docker_image",
+              "type": "bool",
+              "value": true,
+              "required": false,
+              "list": false,
+              "show": true,
+              "readonly": false,
+              "info": "Toggle to use a Docker image directly, or untoggle to use a Dockerfile path"
+            },
+            "docker_image": {
+              "display_name": "Docker Image",
+              "name": "docker_image",
+              "type": "str",
+              "value": "droq/source-node-random-gen:latest",
+              "required": false,
+              "list": false,
+              "show": true,
+              "advanced": false,
+              "readonly": false,
+              "combobox": true,
+              "options": [
+                "droq/source-node-api:latest",
+                "droq/source-node-db:latest",
+                "droq/source-node-random-gen:latest"
+              ],
+              "info": "Select a Docker image for the source node: droq/source-node-api:latest (API calls/curl), droq/source-node-db:latest (database queries), or droq/source-node-random-gen:latest (random data generator)"
+            },
+            "dockerfile_path": {
+              "display_name": "Dockerfile Path",
+              "name": "dockerfile_path",
+              "type": "str",
+              "value": "./agents/source/Dockerfile",
+              "required": false,
+              "list": false,
+              "show": false,
+              "advanced": false,
+              "readonly": false,
+              "info": "Path to the Dockerfile for building the source agent (e.g., ./agents/source/Dockerfile)"
+            },
+            "parameters": {
+              "display_name": "Parameters",
+              "name": "parameters",
+              "type": "str",
+              "value": [],
+              "required": false,
+              "list": true,
+              "show": true,
+              "readonly": false,
+              "input_types": [],
+              "info": "Environment variables and parameters needed to run this source node. Each value supports Langflow global variables - use the variable picker dropdown.\n\nRequired parameters by Docker Image:\n\u2022 droq/source-node-api: URL (API endpoint), method (GET/POST/PATCH/PUT/DELETE) OR curl_command, headers (optional), api_key (optional)\n\u2022 droq/source-node-db: database_url (connection string), sql_query (SQL query to execute)\n\nAdd each parameter value using the + button. Use global variables for sensitive values like API keys and database credentials."
+            }
+          },
+          "tool_mode": false,
+          "name": "Stream Source",
+          "type": "Stream Source",
+          "id": "Stream Source",
+          "input_types": [
+            "Data"
+          ]
+        },
+        "showNode": false,
+        "type": "Stream Source",
+        "id": "Stream Source-OMqT5"
+      },
+      "selected": false,
+      "measured": {
+        "width": 192,
+        "height": 48
+      },
+      "dragging": false
+    }
+  ],
+  "edges": [
+    {
+      "source": "Stream Source-fWMzF",
+      "sourceHandle": "{\u0153dataType\u0153:\u0153Stream Source\u0153,\u0153id\u0153:\u0153Stream Source-fWMzF\u0153,\u0153name\u0153:\u0153output\u0153,\u0153output_types\u0153:[\u0153Data\u0153]}",
+      "target": "Compute-eoVJ2",
+      "targetHandle": "{\u0153fieldName\u0153:\u0153input1\u0153,\u0153id\u0153:\u0153Compute-eoVJ2\u0153,\u0153inputTypes\u0153:[\u0153Data\u0153],\u0153type\u0153:\u0153str\u0153}",
+      "data": {
+        "targetHandle": {
+          "fieldName": "input1",
+          "id": "Compute-eoVJ2",
+          "inputTypes": [
+            "Data"
+          ],
+          "type": "str"
+        },
+        "sourceHandle": {
+          "dataType": "Stream Source",
+          "id": "Stream Source-fWMzF",
+          "name": "output",
+          "output_types": [
+            "Data"
+          ]
+        }
+      },
+      "id": "xy-edge__Stream Source-fWMzF{\u0153dataType\u0153:\u0153Stream Source\u0153,\u0153id\u0153:\u0153Stream Source-fWMzF\u0153,\u0153name\u0153:\u0153output\u0153,\u0153output_types\u0153:[\u0153Data\u0153]}-Compute-eoVJ2{\u0153fieldName\u0153:\u0153input1\u0153,\u0153id\u0153:\u0153Compute-eoVJ2\u0153,\u0153inputTypes\u0153:[\u0153Data\u0153],\u0153type\u0153:\u0153str\u0153}",
+      "selected": false,
+      "animated": false,
+      "className": ""
+    },
+    {
+      "source": "Compute-eoVJ2",
+      "sourceHandle": "{\u0153dataType\u0153:\u0153Compute\u0153,\u0153id\u0153:\u0153Compute-eoVJ2\u0153,\u0153name\u0153:\u0153output\u0153,\u0153output_types\u0153:[\u0153Data\u0153]}",
+      "target": "Stream Sink-cZ8Oj",
+      "targetHandle": "{\u0153fieldName\u0153:\u0153inputs\u0153,\u0153id\u0153:\u0153Stream Sink-cZ8Oj\u0153,\u0153inputTypes\u0153:[\u0153Data\u0153],\u0153type\u0153:\u0153list\u0153}",
+      "data": {
+        "targetHandle": {
+          "fieldName": "inputs",
+          "id": "Stream Sink-cZ8Oj",
+          "inputTypes": [
+            "Data"
+          ],
+          "type": "list"
+        },
+        "sourceHandle": {
+          "dataType": "Compute",
+          "id": "Compute-eoVJ2",
+          "name": "output",
+          "output_types": [
+            "Data"
+          ]
+        }
+      },
+      "id": "xy-edge__Compute-eoVJ2{\u0153dataType\u0153:\u0153Compute\u0153,\u0153id\u0153:\u0153Compute-eoVJ2\u0153,\u0153name\u0153:\u0153output\u0153,\u0153output_types\u0153:[\u0153Data\u0153]}-Stream Sink-cZ8Oj{\u0153fieldName\u0153:\u0153inputs\u0153,\u0153id\u0153:\u0153Stream Sink-cZ8Oj\u0153,\u0153inputTypes\u0153:[\u0153Data\u0153],\u0153type\u0153:\u0153list\u0153}",
+      "selected": false,
+      "animated": false,
+      "className": ""
+    },
+    {
+      "source": "Stream Source-OMqT5",
+      "sourceHandle": "{\u0153dataType\u0153:\u0153Stream Source\u0153,\u0153id\u0153:\u0153Stream Source-OMqT5\u0153,\u0153name\u0153:\u0153output\u0153,\u0153output_types\u0153:[\u0153Data\u0153]}",
+      "target": "Compute-eoVJ2",
+      "targetHandle": "{\u0153fieldName\u0153:\u0153input2\u0153,\u0153id\u0153:\u0153Compute-eoVJ2\u0153,\u0153inputTypes\u0153:[\u0153Data\u0153],\u0153type\u0153:\u0153str\u0153}",
+      "data": {
+        "targetHandle": {
+          "fieldName": "input2",
+          "id": "Compute-eoVJ2",
+          "inputTypes": [
+            "Data"
+          ],
+          "type": "str"
+        },
+        "sourceHandle": {
+          "dataType": "Stream Source",
+          "id": "Stream Source-OMqT5",
+          "name": "output",
+          "output_types": [
+            "Data"
+          ]
+        }
+      },
+      "id": "xy-edge__Stream Source-OMqT5{\u0153dataType\u0153:\u0153Stream Source\u0153,\u0153id\u0153:\u0153Stream Source-OMqT5\u0153,\u0153name\u0153:\u0153output\u0153,\u0153output_types\u0153:[\u0153Data\u0153]}-Compute-eoVJ2{\u0153fieldName\u0153:\u0153input2\u0153,\u0153id\u0153:\u0153Compute-eoVJ2\u0153,\u0153inputTypes\u0153:[\u0153Data\u0153],\u0153type\u0153:\u0153str\u0153}",
+      "selected": false,
+      "animated": false,
+      "className": ""
+    }
+  ],
+  "viewport": {
+    "x": 312.402764981342,
+    "y": -9.439752399111626,
+    "zoom": 1.3365143329371652
+  },
+  "_droq_metadata": {
+    "droq_yaml": "workflow:\n  name: workflow-3\n  version: 1.0.0\n  description: 'Droq workflow: workflow-3'\n  dependencies:\n    infrastructure:\n    - type: nats\n      version: 2.10.x\n      clusters:\n      - name: local-workflow-3-c5c390d1\n        endpoint: nats://workflow-3-nats-c5c390d1.local.svc:4222\n        jetstream: true\n    - type: kubernetes\n      version: 1.28+\n      resources:\n      - pods\n      - services\n      - configmaps\n      - secrets\n    messaging:\n    - type: nats-jetstream\n      streams:\n      - streams.droq.workflow-3.local\n      retention: 7d\n      replication: 3\n    security:\n    - type: did-resolver\n      endpoints:\n      - https://workflow-3-did-resolver-c5c390d1.local.svc/resolve\n    - type: key-management\n      provider: did-keys\n      algorithm: ed25519\n    - type: acl\n      provider: nats-acl\n      permissions: stream-based\n    monitoring:\n    - type: prometheus\n      endpoint: http://workflow-3-prometheus-c5c390d1.local.svc:9090\n      metrics:\n      - workflow\n      - agent\n      - stream\n    - type: grafana\n      endpoint: http://workflow-3-grafana-c5c390d1.local.svc:3000\n      dashboards:\n      - workflow-execution\n      - agent-performance\n    - type: jaeger\n      endpoint: http://workflow-3-jaeger-c5c390d1.local.svc:16686\n      tracing: distributed\n  streams:\n    namespace: streams.droq.workflow-3\n    sources:\n    - streams.droq.workflow-3.local.public.agent.stream-source.out\n    internal:\n    - streams.droq.workflow-3.local.public.agent.compute.out\n    - streams.droq.workflow-3.local.public.agent.compute.in\n    sinks:\n    - streams.droq.workflow-3.local.public.sink.stream-sink.in\n  nodes:\n  - name: compute\n    type: compute\n    did: did:droq:agent:compute-9ce06163d4c8d3ea\n    config:\n      description: Droq compute component\n      docker_image: droq-multiply:latest\n      input_count: '2'\n    inputs:\n    - streams.droq.workflow-3.local.public.agent.stream-source.out\n    - streams.droq.workflow-3.local.public.agent.stream-source.out\n    output: streams.droq.workflow-3.local.public.agent.compute.out\n    operation: null\n    source_code:\n      path: ./agents/compute\n      type: local\n      docker:\n        type: file\n        dockerfile: ./agents/compute/Dockerfile\n    dependencies:\n      external:\n      - type: nats\n        cluster: local\n        stream: streams.droq.workflow-3.local.public.agent.stream-source.out\n      - type: did-resolver\n        endpoint: https://did.registry.droq.ai\n      internal:\n      - type: math\n        library: numpy\n        version: 1.24.x\n  - name: stream-source\n    type: stream-source\n    did: did:droq:source:stream-source-2f08052f5a3ad026\n    config:\n      description: Droq stream-source component\n      docker_image: droq/source-node-random-gen:latest\n    output: streams.droq.workflow-3.local.public.agent.stream-source.out\n    source_code:\n      path: ./agents/source\n      type: local\n      docker:\n        type: file\n        dockerfile: ./agents/source/Dockerfile\n    dependencies:\n      external:\n      - type: nats\n        cluster: local\n        stream: streams.droq.workflow-3.local.public.agent.stream-source.out\n      - type: did-resolver\n        endpoint: https://did.registry.droq.ai\n  - name: stream-sink\n    type: stream-sink\n    did: did:droq:sink:stream-sink-7de34070e28a846f\n    config:\n      type: console\n      encryption: false\n    inputs:\n    - streams.droq.workflow-3.local.public.agent.compute.out\n    source_code:\n      path: ./agents/sink\n      type: local\n      docker:\n        type: file\n        dockerfile: ./agents/sink/Dockerfile\n    dependencies:\n      external:\n      - type: nats\n        cluster: local\n        stream: streams.droq.local\n      - type: did-resolver\n        endpoint: https://did.registry.droq.ai\n  - name: stream-source\n    type: stream-source\n    did: did:droq:source:stream-source-2f08052f5a3ad026\n    config:\n      description: Droq stream-source component\n      docker_image: droq/source-node-random-gen:latest\n    output: streams.droq.workflow-3.local.public.agent.stream-source.out\n    source_code:\n      path: ./agents/source\n      type: local\n      docker:\n        type: file\n        dockerfile: ./agents/source/Dockerfile\n    dependencies:\n      external:\n      - type: nats\n        cluster: local\n        stream: streams.droq.workflow-3.local.public.agent.stream-source.out\n      - type: did-resolver\n        endpoint: https://did.registry.droq.ai\n  permissions:\n  - principal: did:droq:agent:compute-9ce06163d4c8d3ea\n    streams:\n      read:\n      - streams.droq.workflow-3.local.public.agent.stream-source.out\n      - streams.droq.workflow-3.local.public.agent.stream-source.out\n      write:\n      - streams.droq.workflow-3.local.public.agent.compute.out\n    agents:\n      can_read_from:\n      - stream-sink\n  - principal: did:droq:source:stream-source-2f08052f5a3ad026\n    streams:\n      read: []\n      write:\n      - streams.droq.workflow-3.local.public.agent.stream-source.out\n    agents:\n      can_read_from:\n      - compute\n  - principal: did:droq:sink:stream-sink-7de34070e28a846f\n    streams:\n      read:\n      - streams.droq.workflow-3.local.public.agent.compute.out\n      write: []\n    agents:\n      can_read_from: []\n  - principal: did:droq:source:stream-source-2f08052f5a3ad026\n    streams:\n      read: []\n      write:\n      - streams.droq.workflow-3.local.public.agent.stream-source.out\n    agents:\n      can_read_from:\n      - compute\n  security:\n    acls:\n    - principal: did:droq:agent:compute-9ce06163d4c8d3ea\n      permissions:\n      - action: subscribe\n        stream: streams.droq.workflow-3.local.public.agent.stream-source.out\n      - action: subscribe\n        stream: streams.droq.workflow-3.local.public.agent.stream-source.out\n      - action: publish\n        stream: streams.droq.workflow-3.local.public.agent.compute.out\n    - principal: did:droq:source:stream-source-2f08052f5a3ad026\n      permissions:\n      - action: publish\n        stream: streams.droq.workflow-3.local.public.agent.stream-source.out\n    - principal: did:droq:sink:stream-sink-7de34070e28a846f\n      permissions:\n      - action: subscribe\n        stream: streams.droq.workflow-3.local.public.agent.compute.out\n    - principal: did:droq:source:stream-source-2f08052f5a3ad026\n      permissions:\n      - action: publish\n        stream: streams.droq.workflow-3.local.public.agent.stream-source.out\n"
+  }
+}

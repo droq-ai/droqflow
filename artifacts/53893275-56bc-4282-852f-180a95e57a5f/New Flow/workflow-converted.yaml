@@ -1,0 +1,207 @@
+workflow:
+  name: New Flow
+  version: 1.0.0
+  description: 'Droq workflow: New Flow'
+  dependencies:
+    infrastructure:
+    - type: nats
+      version: 2.10.x
+      clusters:
+      - name: local-New Flow-99d6800c
+        endpoint: nats://New Flow-nats-99d6800c.local.svc:4222
+        jetstream: true
+    - type: kubernetes
+      version: 1.28+
+      resources:
+      - pods
+      - services
+      - configmaps
+      - secrets
+    messaging:
+    - type: nats-jetstream
+      streams:
+      - streams.droq.New Flow.local
+      retention: 7d
+      replication: 3
+    security:
+    - type: did-resolver
+      endpoints:
+      - https://New Flow-did-resolver-99d6800c.local.svc/resolve
+    - type: key-management
+      provider: did-keys
+      algorithm: ed25519
+    - type: acl
+      provider: nats-acl
+      permissions: stream-based
+    monitoring:
+    - type: prometheus
+      endpoint: http://New Flow-prometheus-99d6800c.local.svc:9090
+      metrics:
+      - workflow
+      - agent
+      - stream
+    - type: grafana
+      endpoint: http://New Flow-grafana-99d6800c.local.svc:3000
+      dashboards:
+      - workflow-execution
+      - agent-performance
+    - type: jaeger
+      endpoint: http://New Flow-jaeger-99d6800c.local.svc:16686
+      tracing: distributed
+  streams:
+    namespace: streams.droq.New Flow
+    sources:
+    - streams.droq.new-flow.local.public.agent.source-1.out
+    - streams.droq.new-flow.local.public.agent.source-2.out
+    internal:
+    - streams.droq.new-flow.local.public.agent.compute.out
+    - streams.droq.new-flow.local.public.agent.compute.in
+    sinks:
+    - streams.droq.new-flow.local.public.sink.stream-sink.in
+  nodes:
+  - name: source-1
+    type: stream-source
+    did: did:droq:source:source-1-cea37c95627214ce
+    config:
+      description: Droq stream-source component
+      docker_image: droq/source-node-random-gen:latest
+    output: streams.droq.new-flow.local.public.agent.source-1.out
+    source_code:
+      path: ./agents/source
+      type: local
+      docker:
+        type: file
+        dockerfile: ./agents/source/Dockerfile
+    dependencies:
+      external:
+      - type: nats
+        cluster: local
+        stream: streams.droq.new-flow.local.public.agent.source-1.out
+      - type: did-resolver
+        endpoint: https://did.registry.droq.ai
+  - name: source-2
+    type: stream-source
+    did: did:droq:source:source-2-2e35ae9efb93960f
+    config:
+      description: Droq stream-source component
+      docker_image: droq/source-node-random-gen:latest
+    output: streams.droq.new-flow.local.public.agent.source-2.out
+    source_code:
+      path: ./agents/source
+      type: local
+      docker:
+        type: file
+        dockerfile: ./agents/source/Dockerfile
+    dependencies:
+      external:
+      - type: nats
+        cluster: local
+        stream: streams.droq.new-flow.local.public.agent.source-2.out
+      - type: did-resolver
+        endpoint: https://did.registry.droq.ai
+  - name: compute
+    type: compute
+    did: did:droq:agent:compute-162b010996c3a232
+    config:
+      description: Droq compute component
+      docker_image: droq-multiply:latest
+      input_count: '2'
+    inputs:
+    - streams.droq.new-flow.local.public.agent.source-1.out
+    - streams.droq.new-flow.local.public.agent.source-2.out
+    output: streams.droq.new-flow.local.public.agent.compute.out
+    operation: null
+    source_code:
+      path: ./agents/compute
+      type: local
+      docker:
+        type: file
+        dockerfile: ./agents/compute/Dockerfile
+    dependencies:
+      external:
+      - type: nats
+        cluster: local
+        stream: streams.droq.new-flow.local.public.agent.source-1.out
+      - type: did-resolver
+        endpoint: https://did.registry.droq.ai
+      internal:
+      - type: math
+        library: numpy
+        version: 1.24.x
+  - name: stream-sink
+    type: stream-sink
+    did: did:droq:sink:stream-sink-959f7b77a1a30069
+    config:
+      type: console
+      encryption: false
+    inputs:
+    - streams.droq.new-flow.local.public.agent.compute.out
+    source_code:
+      path: ./agents/sink
+      type: local
+      docker:
+        type: file
+        dockerfile: ./agents/sink/Dockerfile
+    dependencies:
+      external:
+      - type: nats
+        cluster: local
+        stream: streams.droq.local
+      - type: did-resolver
+        endpoint: https://did.registry.droq.ai
+  permissions:
+  - principal: did:droq:source:source-1-cea37c95627214ce
+    streams:
+      read: []
+      write:
+      - streams.droq.new-flow.local.public.agent.source-1.out
+    agents:
+      can_read_from:
+      - compute
+  - principal: did:droq:source:source-2-2e35ae9efb93960f
+    streams:
+      read: []
+      write:
+      - streams.droq.new-flow.local.public.agent.source-2.out
+    agents:
+      can_read_from:
+      - compute
+  - principal: did:droq:agent:compute-162b010996c3a232
+    streams:
+      read:
+      - streams.droq.new-flow.local.public.agent.source-1.out
+      - streams.droq.new-flow.local.public.agent.source-2.out
+      write:
+      - streams.droq.new-flow.local.public.agent.compute.out
+    agents:
+      can_read_from:
+      - stream-sink
+  - principal: did:droq:sink:stream-sink-959f7b77a1a30069
+    streams:
+      read:
+      - streams.droq.new-flow.local.public.agent.compute.out
+      write: []
+    agents:
+      can_read_from: []
+  security:
+    acls:
+    - principal: did:droq:source:source-1-cea37c95627214ce
+      permissions:
+      - action: publish
+        stream: streams.droq.new-flow.local.public.agent.source-1.out
+    - principal: did:droq:source:source-2-2e35ae9efb93960f
+      permissions:
+      - action: publish
+        stream: streams.droq.new-flow.local.public.agent.source-2.out
+    - principal: did:droq:agent:compute-162b010996c3a232
+      permissions:
+      - action: subscribe
+        stream: streams.droq.new-flow.local.public.agent.source-1.out
+      - action: subscribe
+        stream: streams.droq.new-flow.local.public.agent.source-2.out
+      - action: publish
+        stream: streams.droq.new-flow.local.public.agent.compute.out
+    - principal: did:droq:sink:stream-sink-959f7b77a1a30069
+      permissions:
+      - action: subscribe
+        stream: streams.droq.new-flow.local.public.agent.compute.out

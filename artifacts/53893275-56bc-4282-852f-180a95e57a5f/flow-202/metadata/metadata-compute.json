@@ -1,0 +1,49 @@
+{
+  "did": "did:droq:agent:compute-f6196049804bcb9d",
+  "publicKey": "WBcvlM6U8X0ccbVLHN06Eyq2hqqLtXiMp0r89Bfud04=",
+  "privateKey": "0UmIYg0D0g3xJ2mP0+T/grVMHDqxQ2PdFa5oE1m0jMA=",
+  "streams": {
+    "subscribe": [
+      "streams.droq.flow-202.local.public.agent.sourc-1.out",
+      "streams.droq.flow-202.local.public.agent.sourc-2.out"
+    ],
+    "publish": [
+      "streams.droq.flow-202.local.public.agent.compute.out"
+    ]
+  },
+  "permissions": {
+    "read": [
+      "streams.droq.flow-202.local.public.agent.sourc-1.out",
+      "streams.droq.flow-202.local.public.agent.sourc-2.out"
+    ],
+    "write": [
+      "streams.droq.flow-202.local.public.agent.compute.out"
+    ]
+  },
+  "dependencies": {
+    "external": [
+      {
+        "type": "nats",
+        "cluster": "local",
+        "stream": "streams.droq.flow-202.local.public.agent.sourc-1.out"
+      },
+      {
+        "type": "did-resolver",
+        "endpoint": "https://did.registry.droq.ai"
+      }
+    ]
+  },
+  "config": {
+    "description": "Droq compute component",
+    "docker_image": "droq-multiply:latest",
+    "input_count": "2"
+  },
+  "source_code": {
+    "path": "./agents/compute",
+    "type": "local",
+    "docker": {
+      "type": "file",
+      "dockerfile": "./agents/compute/Dockerfile"
+    }
+  }
+}

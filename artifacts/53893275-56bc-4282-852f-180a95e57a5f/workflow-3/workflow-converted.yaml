@@ -1,0 +1,206 @@
+workflow:
+  name: workflow-3
+  version: 1.0.0
+  description: 'Droq workflow: workflow-3'
+  dependencies:
+    infrastructure:
+    - type: nats
+      version: 2.10.x
+      clusters:
+      - name: local-workflow-3-c5c390d1
+        endpoint: nats://workflow-3-nats-c5c390d1.local.svc:4222
+        jetstream: true
+    - type: kubernetes
+      version: 1.28+
+      resources:
+      - pods
+      - services
+      - configmaps
+      - secrets
+    messaging:
+    - type: nats-jetstream
+      streams:
+      - streams.droq.workflow-3.local
+      retention: 7d
+      replication: 3
+    security:
+    - type: did-resolver
+      endpoints:
+      - https://workflow-3-did-resolver-c5c390d1.local.svc/resolve
+    - type: key-management
+      provider: did-keys
+      algorithm: ed25519
+    - type: acl
+      provider: nats-acl
+      permissions: stream-based
+    monitoring:
+    - type: prometheus
+      endpoint: http://workflow-3-prometheus-c5c390d1.local.svc:9090
+      metrics:
+      - workflow
+      - agent
+      - stream
+    - type: grafana
+      endpoint: http://workflow-3-grafana-c5c390d1.local.svc:3000
+      dashboards:
+      - workflow-execution
+      - agent-performance
+    - type: jaeger
+      endpoint: http://workflow-3-jaeger-c5c390d1.local.svc:16686
+      tracing: distributed
+  streams:
+    namespace: streams.droq.workflow-3
+    sources:
+    - streams.droq.workflow-3.local.public.agent.stream-source.out
+    internal:
+    - streams.droq.workflow-3.local.public.agent.compute.out
+    - streams.droq.workflow-3.local.public.agent.compute.in
+    sinks:
+    - streams.droq.workflow-3.local.public.sink.stream-sink.in
+  nodes:
+  - name: compute
+    type: compute
+    did: did:droq:agent:compute-9ce06163d4c8d3ea
+    config:
+      description: Droq compute component
+      docker_image: droq-multiply:latest
+      input_count: '2'
+    inputs:
+    - streams.droq.workflow-3.local.public.agent.stream-source.out
+    - streams.droq.workflow-3.local.public.agent.stream-source.out
+    output: streams.droq.workflow-3.local.public.agent.compute.out
+    operation: null
+    source_code:
+      path: ./agents/compute
+      type: local
+      docker:
+        type: file
+        dockerfile: ./agents/compute/Dockerfile
+    dependencies:
+      external:
+      - type: nats
+        cluster: local
+        stream: streams.droq.workflow-3.local.public.agent.stream-source.out
+      - type: did-resolver
+        endpoint: https://did.registry.droq.ai
+      internal:
+      - type: math
+        library: numpy
+        version: 1.24.x
+  - name: stream-source
+    type: stream-source
+    did: did:droq:source:stream-source-2f08052f5a3ad026
+    config:
+      description: Droq stream-source component
+      docker_image: droq/source-node-random-gen:latest
+    output: streams.droq.workflow-3.local.public.agent.stream-source.out
+    source_code:
+      path: ./agents/source
+      type: local
+      docker:
+        type: file
+        dockerfile: ./agents/source/Dockerfile
+    dependencies:
+      external:
+      - type: nats
+        cluster: local
+        stream: streams.droq.workflow-3.local.public.agent.stream-source.out
+      - type: did-resolver
+        endpoint: https://did.registry.droq.ai
+  - name: stream-sink
+    type: stream-sink
+    did: did:droq:sink:stream-sink-7de34070e28a846f
+    config:
+      type: console
+      encryption: false
+    inputs:
+    - streams.droq.workflow-3.local.public.agent.compute.out
+    source_code:
+      path: ./agents/sink
+      type: local
+      docker:
+        type: file
+        dockerfile: ./agents/sink/Dockerfile
+    dependencies:
+      external:
+      - type: nats
+        cluster: local
+        stream: streams.droq.local
+      - type: did-resolver
+        endpoint: https://did.registry.droq.ai
+  - name: stream-source
+    type: stream-source
+    did: did:droq:source:stream-source-2f08052f5a3ad026
+    config:
+      description: Droq stream-source component
+      docker_image: droq/source-node-random-gen:latest
+    output: streams.droq.workflow-3.local.public.agent.stream-source.out
+    source_code:
+      path: ./agents/source
+      type: local
+      docker:
+        type: file
+        dockerfile: ./agents/source/Dockerfile
+    dependencies:
+      external:
+      - type: nats
+        cluster: local
+        stream: streams.droq.workflow-3.local.public.agent.stream-source.out
+      - type: did-resolver
+        endpoint: https://did.registry.droq.ai
+  permissions:
+  - principal: did:droq:agent:compute-9ce06163d4c8d3ea
+    streams:
+      read:
+      - streams.droq.workflow-3.local.public.agent.stream-source.out
+      - streams.droq.workflow-3.local.public.agent.stream-source.out
+      write:
+      - streams.droq.workflow-3.local.public.agent.compute.out
+    agents:
+      can_read_from:
+      - stream-sink
+  - principal: did:droq:source:stream-source-2f08052f5a3ad026
+    streams:
+      read: []
+      write:
+      - streams.droq.workflow-3.local.public.agent.stream-source.out
+    agents:
+      can_read_from:
+      - compute
+  - principal: did:droq:sink:stream-sink-7de34070e28a846f
+    streams:
+      read:
+      - streams.droq.workflow-3.local.public.agent.compute.out
+      write: []
+    agents:
+      can_read_from: []
+  - principal: did:droq:source:stream-source-2f08052f5a3ad026
+    streams:
+      read: []
+      write:
+      - streams.droq.workflow-3.local.public.agent.stream-source.out
+    agents:
+      can_read_from:
+      - compute
+  security:
+    acls:
+    - principal: did:droq:agent:compute-9ce06163d4c8d3ea
+      permissions:
+      - action: subscribe
+        stream: streams.droq.workflow-3.local.public.agent.stream-source.out
+      - action: subscribe
+        stream: streams.droq.workflow-3.local.public.agent.stream-source.out
+      - action: publish
+        stream: streams.droq.workflow-3.local.public.agent.compute.out
+    - principal: did:droq:source:stream-source-2f08052f5a3ad026
+      permissions:
+      - action: publish
+        stream: streams.droq.workflow-3.local.public.agent.stream-source.out
+    - principal: did:droq:sink:stream-sink-7de34070e28a846f
+      permissions:
+      - action: subscribe
+        stream: streams.droq.workflow-3.local.public.agent.compute.out
+    - principal: did:droq:source:stream-source-2f08052f5a3ad026
+      permissions:
+      - action: publish
+        stream: streams.droq.workflow-3.local.public.agent.stream-source.out

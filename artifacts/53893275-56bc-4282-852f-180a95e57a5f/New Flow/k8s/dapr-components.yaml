@@ -1,0 +1,13 @@
+apiVersion: v1
+data:
+  dapr-components.yml: "apiVersion: dapr.io/v1alpha1\nkind: Component\nmetadata:\n\
+    \  name: jetstream-pubsub\n  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New\
+    \ Flow\nspec:\n  type: pubsub.jetstream\n  version: v1\n  metadata:\n    - name:\
+    \ natsURL\n      value: \"nats://droq-nats-server:4222\"\n---\napiVersion: dapr.io/v1alpha1\n\
+    kind: Component\nmetadata:\n  name: redis-state\n  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New\
+    \ Flow\nspec:\n  type: state.redis\n  version: v1\n  metadata:\n    - name: redisHost\n\
+    \      value: \"droq-redis:6379\"\n"
+kind: ConfigMap
+metadata:
+  name: dapr-components
+  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
