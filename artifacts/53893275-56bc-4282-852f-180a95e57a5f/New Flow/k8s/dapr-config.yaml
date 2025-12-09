@@ -1,9 +1,0 @@
-apiVersion: dapr.io/v1alpha1
-kind: Configuration
-metadata:
-  name: dapr-config
-  namespace: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
-spec:
-  accessControl:
-    defaultAction: allow
-    trustDomain: public

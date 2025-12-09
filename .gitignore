@@ -9,6 +9,7 @@ prototypes-v2/
 docs/
 example-droqflow.json
 .cursor/
+.vscode/
  restart_postgres.sh
 # This is to avoid Opencommit hook from getting pushed
 prepare-commit-msg

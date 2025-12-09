@@ -1,8 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  labels:
-    app: New Flow
-    dapr.io/enabled: 'true'
-    version: 1.0.0
-  name: droq-53893275-56bc-4282-852f-180a95e57a5f-New Flow
