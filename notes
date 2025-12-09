@@ -1,0 +1,48 @@
+
+● Based on what I discovered, here's the exact sequence of commands to get the project working without any back and forth:
+
+  Prerequisites
+
+  - PostgreSQL running on localhost:5433 with database langflow and user langflow/password langflow
+  - Docker (optional, for PostgreSQL)
+
+  Working Sequence
+
+  # 1. Navigate to project root
+  cd /home/ahmed/projects/droq/droqflow/app
+
+  # 2. Kill any existing processes on ports 7860 and 4000
+  lsof -ti:7860 | xargs kill -9 2>/dev/null || true
+  lsof -ti:4000 | xargs kill -9 2>/dev/null || true
+
+  # 3. Install missing PostgreSQL driver (CRITICAL STEP)
+  uv add psycopg-binary
+
+  # 4. Start backend (it will handle database setup automatically)
+  ./start-backend-local.sh &
+
+  # 5. Wait for backend to fully load (check health endpoint)
+  # Wait until curl returns: {"status":"ok"}
+  curl -s http://localhost:7860/health
+
+  # 6. Start frontend
+  cd src/frontend
+  rm -rf node_modules/.vite  # Clear Vite cache to prevent chunk errors
+  npm start &
+
+  Key Issues That Were Fixed:
+
+  1. Missing PostgreSQL Driver: The backend kept failing with "no pq wrapper available" until psycopg-binary was installed
+  2. Vite Cache Issue: The frontend had missing chunk files that required clearing the .vite cache
+  3. Database Setup: The langflow database and user needed to exist in PostgreSQL
+
+  One-Liner Solution (after database exists):
+
+  cd /home/ahmed/projects/droq/droqflow/app && \
+  lsof -ti:7860 | xargs kill -9 2>/dev/null || true && \
+  lsof -ti:4000 | xargs kill -9 2>/dev/null || true && \
+  ( ./start-backend-local.sh & ) && \
+  sleep 30 && \
+  cd src/frontend && rm -rf node_modules/.vite && npm start &
+
+  The main bottleneck is waiting for the backend to finish loading components (can take 30-60 seconds), so starting them in parallel with a delay is most efficient.
