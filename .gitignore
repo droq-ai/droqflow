@@ -6,6 +6,7 @@ app/artifacts/
 __pycache__/
 design/
 prototypes-v2/
+langflow-data/
 docs/
 example-droqflow.json
 .cursor/
