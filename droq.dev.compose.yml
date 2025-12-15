@@ -201,6 +201,25 @@ services:
       - droq-network
     restart: unless-stopped
 
+  # Redis for Celery broker and result backend
+  redis:
+    image: redis:7-alpine
+    container_name: droqflow-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - droq-network
+    restart: unless-stopped
+
   # DroqFlow Backend
   backend:
     build:
@@ -222,6 +241,8 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     ports:
       - "7860:7860"
     environment:
@@ -239,6 +260,9 @@ services:
       - QDRANT_HOST=qdrant
       - QDRANT_PORT=6333
       - QDRANT_GRPC_PORT=6334
+      # Celery configuration
+      - LANGFLOW_REDIS_HOST=redis
+      - LANGFLOW_REDIS_PORT=6379
     volumes:
       - langflow-data:/app/langflow-data
       # Mount source code for development (optional, for hot reload)
@@ -249,6 +273,52 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+  # Celery Worker for background job execution
+  celery-worker:
+    build:
+      context: .
+      dockerfile: docker/dev.backend.Dockerfile
+      args:
+        - GITHUB_TOKEN=${GITHUB_TOKEN}
+    container_name: droqflow-celery-worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    environment:
+      - LANGFLOW_DATABASE_URL=postgresql://langflow:langflow@postgres:5432/langflow
+      - LANGFLOW_SKIP_AUTH_AUTO_LOGIN=true
+      - LANGFLOW_CONFIG_DIR=/app/langflow-data
+      - LANGFLOW_LOG_LEVEL=info
+      - LFX_DEV=1
+      - DROQ_REGISTRY_URL=http://registry:8002
+      - REGISTRY_SERVICE_URL=http://registry:8002
+      - NATS_URL=nats://nats:4222
+      - STREAM_NAME=droq-stream
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - QDRANT_GRPC_PORT=6334
+      # Celery configuration
+      - LANGFLOW_REDIS_HOST=redis
+      - LANGFLOW_REDIS_PORT=6379
+      - PYTHONPATH=/app/src:${PYTHONPATH}
+    volumes:
+      - langflow-data:/app/langflow-data
+      - ./src:/app/src
+    command: >
+      sh -c "cd /app/src/backend/base &&
+             python -m celery -A langflow.worker.celery_app worker
+             --loglevel=info
+             --concurrency=4
+             -n worker@%h
+             --max-tasks-per-child=1000"
     networks:
       - droq-network
     restart: unless-stopped
@@ -282,6 +352,8 @@ volumes:
   nats-data:
     driver: local
   qdrant-data:
+    driver: local
+  redis-data:
     driver: local
 
 networks:

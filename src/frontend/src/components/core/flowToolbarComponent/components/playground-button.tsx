@@ -1,14 +1,14 @@
 import ForwardedIconComponent from "@/components/common/genericIconComponent";
-import ShadTooltip from "@/components/common/shadTooltipComponent";
 import { PLAYGROUND_BUTTON_NAME } from "@/constants/constants";
-import { CustomIOModal } from "@/customization/components/custom-new-modal";
+import { EventDeliveryType } from "@/constants/enums";
+import useFlowStore from "@/stores/flowStore";
 import { ENABLE_PUBLISH } from "@/customization/feature-flags";
+import { useState } from "react";
 
 interface PlaygroundButtonProps {
-  hasIO: boolean;
-  open: boolean;
-  setOpen: (open: boolean) => void;
-  canvasOpen: boolean;
+  open: boolean; // kept for interface compatibility (unused)
+  setOpen: (open: boolean) => void; // kept for interface compatibility (unused)
+  canvasOpen: boolean; // kept for interface compatibility (unused)
 }
 
 const PlayIcon = () => (
@@ -44,26 +44,36 @@ const DisabledButton = () => (
 );
 
 const PlaygroundButton = ({
-  hasIO,
   open,
   setOpen,
   canvasOpen,
 }: PlaygroundButtonProps) => {
-  return hasIO ? (
-    <CustomIOModal
-      open={open}
-      setOpen={setOpen}
-      disable={!hasIO}
-      canvasOpen={canvasOpen}
+  const buildFlow = useFlowStore((state) => state.buildFlow);
+  const [isRunning, setIsRunning] = useState(false);
+
+  const handleRun = async () => {
+    if (isRunning) return;
+    try {
+      setIsRunning(true);
+      // Mirror node play behavior: delegate to flowStore.buildFlow
+      await buildFlow({
+        eventDelivery: EventDeliveryType.STREAMING,
+      });
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  return (
+    <div
+      onClick={handleRun}
+      role="button"
+      tabIndex={0}
+      data-testid="playground-run-direct"
+      className={isRunning ? "opacity-60 pointer-events-none" : ""}
     >
       <ActiveButton />
-    </CustomIOModal>
-  ) : (
-    <ShadTooltip content="Add a Chat Input or Chat Output to use the playground">
-      <div>
-        <DisabledButton />
-      </div>
-    </ShadTooltip>
+    </div>
   );
 };
 

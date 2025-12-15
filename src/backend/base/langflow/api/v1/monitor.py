@@ -201,3 +201,82 @@ async def get_transactions(
             return await apaginate(session, stmt, params=params, transformer=transform_transaction_table)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+@router.get("/runtime-output")
+async def get_runtime_output(
+    flow_id: Annotated[UUID, Query()],
+    session: DbSession,
+    session_id: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> dict:
+    """Get runtime output data from workflow executions.
+    
+    Returns the actual output data (published on NATS stream) from component executions,
+    showing the results/outputs from workflow components.
+    
+    Args:
+        flow_id: The workflow/flow ID
+        session_id: Optional session ID to filter by
+        limit: Maximum number of messages to return (1-100)
+        session: Database session
+        
+    Returns:
+        dict containing:
+        - flow_id: The flow identifier
+        - session_id: Session ID if provided
+        - outputs: List of output data from components
+        - count: Number of outputs returned
+    """
+    try:
+        # Get messages for this flow (messages contain the output data from components)
+        stmt = select(MessageTable).where(MessageTable.flow_id == flow_id)
+        
+        if session_id:
+            from urllib.parse import unquote
+            decoded_session_id = unquote(session_id)
+            stmt = stmt.where(MessageTable.session_id == decoded_session_id)
+        
+        # Order by timestamp descending (most recent first)
+        stmt = stmt.order_by(col(MessageTable.timestamp).desc()).limit(limit)
+        
+        messages = await session.exec(stmt)
+        message_list = list(messages)
+        
+        # Extract output data from messages
+        output_data = []
+        for msg in message_list:
+            # Only include messages that have actual output (text, files, or data)
+            if msg.text or msg.files:
+                # Get component_id from properties.source.id
+                component_id = None
+                if msg.properties:
+                    # Properties is a Pydantic model, access source.id directly
+                    if hasattr(msg.properties, 'source') and msg.properties.source:
+                        component_id = msg.properties.source.id if hasattr(msg.properties.source, 'id') else None
+                    # Fallback: if properties is a dict (from JSON)
+                    elif isinstance(msg.properties, dict):
+                        source = msg.properties.get("source", {})
+                        component_id = source.get("id") if isinstance(source, dict) else None
+                
+                output_data.append({
+                    "id": str(msg.id),
+                    "session_id": msg.session_id,
+                    "text": msg.text,
+                    "files": msg.files if msg.files else [],
+                    "data": None,  # Data is typically in text or files, not a separate field
+                    "sender": msg.sender,
+                    "sender_name": msg.sender_name,
+                    "timestamp": msg.timestamp.isoformat() if msg.timestamp else None,
+                    "category": msg.category,
+                    "component_id": component_id,
+                })
+        
+        return {
+            "flow_id": str(flow_id),
+            "session_id": session_id,
+            "outputs": output_data,
+            "count": len(output_data),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e

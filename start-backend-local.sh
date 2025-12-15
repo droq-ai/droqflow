@@ -118,10 +118,14 @@ fi
 echo "Installing/updating backend dependencies..."
 make install_backend
 
+# Ensure celery is installed (may not be in lock file yet)
+echo "Ensuring celery and asgiref are installed..."
+(cd src/backend/base && uv pip install "celery>=5.4.0,<6.0.0" "asgiref>=3.7.0,<4.0.0")
+
 # Ensure local lfx package is installed in editable mode so backend picks up current changes
 if [ -d "./src/lfx" ]; then
     echo "Installing local lfx package (editable)..."
-    uv pip install -e ./src/lfx >/dev/null
+    (cd src/backend/base && uv pip install -e ../../lfx >/dev/null)
     # Make sure the running process imports directly from our source tree.
     export PYTHONPATH="$(pwd)/src:${PYTHONPATH:-}"
 fi
@@ -137,17 +141,22 @@ if [ ! -f "$ENV_FILE" ]; then
     ENV_FILE=".env"
 fi
 
-# Unset VIRTUAL_ENV if it points to wrong venv to avoid conflicts
-if [ -n "$VIRTUAL_ENV" ] && [[ "$VIRTUAL_ENV" != *"/droqflow/.venv"* ]]; then
-    unset VIRTUAL_ENV
+# Find the venv created by uv sync (uv creates it at workspace root: .venv)
+# Ensure we're at the workspace root (where the script is located)
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR" || exit 1
+VENV_PATH="$SCRIPT_DIR/.venv"
+if [ ! -d "$VENV_PATH" ]; then
+    echo "Error: Virtual environment not found at $VENV_PATH"
+    echo "Current directory: $(pwd)"
+    echo "Please run 'make install_backend' first"
+    exit 1
 fi
 
-# Ensure we use the correct Python from venv
-export VIRTUAL_ENV="$(pwd)/.venv"
-export PATH="$VIRTUAL_ENV/bin:$PATH"
-
 # Use the venv Python directly to avoid subprocess issues with uv run
-PYTHON_CMD="$VIRTUAL_ENV/bin/python"
+export VIRTUAL_ENV="$VENV_PATH"
+export PATH="$VENV_PATH/bin:$PATH"
+PYTHON_CMD="$VENV_PATH/bin/python"
 
 if [ -f "$ENV_FILE" ]; then
     $PYTHON_CMD -m uvicorn \

@@ -7,6 +7,10 @@ from celery.exceptions import SoftTimeLimitExceeded
 
 from langflow.core.celery_app import celery_app
 
+# Re-export for compatibility with celery CLI commands
+# This allows: celery -A langflow.worker.celery_app worker
+__all__ = ["celery_app"]
+
 if TYPE_CHECKING:
     from lfx.graph.vertex.base import Vertex
 

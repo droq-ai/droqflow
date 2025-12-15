@@ -12,6 +12,7 @@ import { useDeploymentLogs } from "@/contexts/deploymentLogsContext";
 import { useGetDroqDeploymentLogs } from "@/controllers/API/queries/droq/use-get-droq-deployment-logs";
 import { useGetDroqWorkflowLogs } from "@/controllers/API/queries/droq/use-get-droq-workflow-logs";
 import { useGetDroqRuntimeLogs } from "@/controllers/API/queries/droq/use-get-droq-runtime-logs";
+import { useGetRuntimeOutput } from "@/controllers/API/queries/monitor/use-get-runtime-output";
 import { useSidebar } from "@/components/ui/sidebar";
 import { useWorkflowLifecycleStore } from "@/stores/workflowLifecycleStore";
 
@@ -79,7 +80,23 @@ export default function DroqLogsDrawer() {
   const showDeploymentButton = true; // Always show deployment logs button
   const showRuntimeButton = true; // Always show runtime logs button
 
-  // Get runtime logs for runtime drawer (from running pods/agents)
+  // Get runtime output data (component results from NATS stream)
+  const shouldFetchRuntimeOutput = openDrawer === "runtime" && !!currentFlowId;
+  const {
+    data: runtimeOutputData,
+    isLoading: isLoadingRuntimeOutput,
+    isFetching: isFetchingRuntimeOutput,
+    error: runtimeOutputError,
+  } = useGetRuntimeOutput(
+    currentFlowId,
+    null, // session_id - can be filtered later
+    {
+      enabled: shouldFetchRuntimeOutput,
+      refetchInterval: shouldFetchRuntimeOutput ? 3000 : false, // Poll every 3s when open
+    }
+  );
+
+  // Get runtime logs for runtime drawer (from running pods/agents) - keep for backward compatibility
   const shouldFetchRuntimeLogs = openDrawer === "runtime" && !!workflowName && !!userId && !!currentFlowId;
   const {
     data: runtimeLogsData,
@@ -94,8 +111,8 @@ export default function DroqLogsDrawer() {
       since: "30m",
     },
     {
-      enabled: shouldFetchRuntimeLogs,
-      refetchInterval: shouldFetchRuntimeLogs ? 5000 : false, // Poll every 5s when open
+      enabled: shouldFetchRuntimeLogs && false, // Disable old logs, focus on output data
+      refetchInterval: false,
     }
   );
   
@@ -382,66 +399,105 @@ export default function DroqLogsDrawer() {
               </div>
             </div>
 
-            {/* Runtime Logs Content - Scrollable */}
+            {/* Runtime Output Content - Scrollable */}
             <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
-              {isLoadingRuntimeLogs && !runtimeLogsData ? (
+              {isLoadingRuntimeOutput && !runtimeOutputData ? (
                 <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
                   <ForwardedIconComponent name="Loader2" className="h-8 w-8 mb-2 animate-spin opacity-50" />
-                  <p className="text-sm">Loading runtime logs...</p>
+                  <p className="text-sm">Loading runtime output...</p>
                 </div>
-              ) : runtimeLogsData && runtimeLogsData.logs && Object.keys(runtimeLogsData.logs).length > 0 ? (
-                Object.entries(runtimeLogsData.logs).map(([agentName, containers]) => {
-                  if (!containers || typeof containers !== 'object') {
-                    return null;
-                  }
-                  const containersMap = containers as Record<string, Array<{ timestamp: string; line: string; pod: string; container: string }>>;
-                  return (
-                    <div key={agentName} className="space-y-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground border-b pb-1">
-                        <ForwardedIconComponent name="Server" className="h-3 w-3" />
-                        <span>Agent: {agentName}</span>
-                      </div>
-                      {Object.entries(containersMap).map(([containerName, logs]) => (
-                        <div key={containerName} className="space-y-1">
-                          {containerName !== "main" && (
-                            <div className="text-xs font-medium text-muted-foreground ml-2">
-                              Container: {containerName}
-                            </div>
-                          )}
-                          <div className="bg-secondary/50 rounded-md p-2 font-mono text-xs space-y-1 max-h-[200px] overflow-y-auto">
-                            {logs && logs.length > 0 ? (
-                              logs.map((log, idx) => (
-                                <div key={idx} className="border-l-2 border-l-blue-500 pl-2">
-                                  <div className="flex items-center gap-2 mb-1">
-                                    <span className="text-xs text-muted-foreground">
-                                      {new Date(log.timestamp).toLocaleTimeString()}
-                                    </span>
-                                    <span className="text-xs text-muted-foreground">
-                                      {log.pod}
-                                    </span>
-                                  </div>
-                                  <div className="text-xs">{log.line}</div>
-                                </div>
-                              ))
-                            ) : (
-                              <div className="text-xs text-muted-foreground">No logs available</div>
-                            )}
-                          </div>
-                        </div>
-                      ))}
+              ) : runtimeOutputData && runtimeOutputData.outputs && runtimeOutputData.outputs.length > 0 ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+                      <ForwardedIconComponent name="Database" className="h-4 w-4" />
+                      <span>Runtime Output ({runtimeOutputData.count} items)</span>
+                      {isFetchingRuntimeOutput && (
+                        <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
+                      )}
                     </div>
-                  );
-                })
+                  </div>
+                  
+                  {runtimeOutputData.outputs.map((output, idx) => (
+                    <div
+                      key={output.id || idx}
+                      className="bg-secondary/50 rounded-md p-3 border-l-2 border-l-primary space-y-2"
+                    >
+                      {/* Header */}
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2">
+                          {output.component_id && (
+                            <span className="font-semibold text-primary">Component: {output.component_id.slice(0, 8)}...</span>
+                          )}
+                          {output.sender_name && (
+                            <span className="font-semibold text-primary">{output.sender_name}</span>
+                          )}
+                          {output.sender && (
+                            <span className="text-muted-foreground">({output.sender})</span>
+                          )}
+                        </div>
+                        {output.timestamp && (
+                          <span className="text-muted-foreground">
+                            {new Date(output.timestamp).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Text Output */}
+                      {output.text && (
+                        <div className="text-sm whitespace-pre-wrap break-words bg-background/50 rounded p-2">
+                          {output.text}
+                        </div>
+                      )}
+
+                      {/* Data Output */}
+                      {output.data && (
+                        <div className="bg-background/50 rounded p-2">
+                          <div className="text-xs font-semibold text-muted-foreground mb-1">Data:</div>
+                          <pre className="text-xs overflow-x-auto">
+                            {typeof output.data === 'string' 
+                              ? output.data 
+                              : JSON.stringify(output.data, null, 2)}
+                          </pre>
+                        </div>
+                      )}
+
+                      {/* Files */}
+                      {output.files && output.files.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {output.files.map((file, fileIdx) => (
+                            <div
+                              key={fileIdx}
+                              className="text-xs bg-background/50 rounded px-2 py-1 flex items-center gap-1"
+                            >
+                              <ForwardedIconComponent name="File" className="h-3 w-3" />
+                              <span>{file}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Session ID */}
+                      {output.session_id && (
+                        <div className="text-xs text-muted-foreground">
+                          Session: {output.session_id.slice(0, 8)}...
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               ) : (
                 <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
-                  <ForwardedIconComponent name="Terminal" className="h-8 w-8 mb-2 opacity-50" />
-                  <p className="text-sm">No runtime logs available</p>
+                  <ForwardedIconComponent name="Database" className="h-8 w-8 mb-2 opacity-50" />
+                  <p className="text-sm">No runtime output available</p>
                   <p className="text-xs mt-2 opacity-75">
-                    {!workflowName || !userId ? "Waiting for deployment..." : "Runtime logs will appear when workflow is running"}
+                    {!currentFlowId 
+                      ? "Select a workflow to view output" 
+                      : "Runtime output will appear when workflow executes"}
                   </p>
-                  {runtimeLogsError && (
+                  {runtimeOutputError && (
                     <div className="text-xs mt-2 text-destructive">
-                      Error: {runtimeLogsError instanceof Error ? runtimeLogsError.message : String(runtimeLogsError)}
+                      Error: {runtimeOutputError instanceof Error ? runtimeOutputError.message : String(runtimeOutputError)}
                     </div>
                   )}
                 </div>
@@ -492,7 +548,7 @@ export default function DroqLogsDrawer() {
               />
               Runtime
             </Button>
-            {isFetchingRuntimeLogs && (
+            {isFetchingRuntimeOutput && (
               <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
             )}
           </div>
