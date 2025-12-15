@@ -607,7 +607,7 @@ export default function DroqWorkflowLifecycle({
                 name={isDeploying ? "Loader2" : "Play"}
                 className={`h-4 w-4 ${isDeploying ? "animate-spin" : ""}`}
               />
-              <span className="hidden md:block">{isDeploying ? "Deploying..." : "Deploy"}</span>
+              <span className="hidden md:block">{isDeploying ? "Running..." : "Run"}</span>
             </button>
           </ShadTooltip>
         ) : (

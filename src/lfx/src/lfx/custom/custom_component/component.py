@@ -1087,10 +1087,38 @@ class Component(CustomComponent):
         
         stream_topic = self._build_stream_topic()
         
+        # Prepend default imports to component code so executor has access to common types
+        # This ensures BoolInput, Output, Data, etc. are available when executor executes the code
+        # CRITICAL: Always prepend if component_code exists and doesn't already have imports
+        from lfx.field_typing.constants import DEFAULT_IMPORT_STRING
+        if component_code and component_code.strip():
+            # Check if imports are already present (avoid duplication)
+            has_imports = (
+                "from lfx.io import" in component_code or 
+                "from lfx.inputs import" in component_code or
+                "BoolInput" in component_code.split("\n")[0:5]  # Check first few lines
+            )
+            if not has_imports:
+                component_code_with_imports = DEFAULT_IMPORT_STRING + "\n" + component_code
+                logger.info(f"[SERIALIZE] ✅ Prepended default imports to component_code for {component_class_name} (length: {len(component_code_with_imports)})")
+            else:
+                component_code_with_imports = component_code
+                logger.debug(f"[SERIALIZE] Component code already has imports for {component_class_name}")
+        else:
+            component_code_with_imports = component_code
+            if component_class_name:
+                logger.warning(f"[SERIALIZE] ⚠️  No component_code found for {component_class_name} - executor may fail if code is needed")
+        
+        # Include default imports as a separate field so executor can use them
+        # This is a fallback if component_code is None but executor needs to evaluate code
+        from lfx.field_typing.constants import DEFAULT_IMPORT_STRING
+        default_imports_for_executor = DEFAULT_IMPORT_STRING if not component_code_with_imports else None
+        
         return {
             "component_class": component_class_name,
             "component_module": component_module,
-            "component_code": component_code,  # Include code as fallback
+            "component_code": component_code_with_imports,  # Include code with default imports prepended
+            "default_imports": default_imports_for_executor,  # Fallback imports if component_code is None
             "parameters": serialized_parameters,
             "input_values": serialized_input_values,  # Current input values from upstream
             "config": serialized_config,

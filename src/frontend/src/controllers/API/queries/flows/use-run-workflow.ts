@@ -5,6 +5,7 @@ import { UseRequestProcessor } from "../../services/request-processor";
 export interface RunWorkflowRequest {
   flow_id: string;
   payload?: Record<string, unknown>;
+  run_in_background?: boolean;
 }
 
 export interface RunWorkflowResponse {
@@ -12,6 +13,11 @@ export interface RunWorkflowResponse {
   flow_id: string;
   session_id?: string | null;
   outputs?: unknown;
+  job_id?: string; // For background jobs
+  status?: string; // For background jobs
+  status_url?: string; // For background jobs
+  cancel_url?: string; // For background jobs
+  message?: string; // For background jobs
 }
 
 export const useRunWorkflowMutation: useMutationFunctionType<
@@ -25,8 +31,15 @@ export const useRunWorkflowMutation: useMutationFunctionType<
     request: RunWorkflowRequest,
   ): Promise<RunWorkflowResponse> => {
     const body = request.payload ?? {};
+
+    // run_in_background is a query param on the endpoint
+    const params = new URLSearchParams();
+    if (request.run_in_background) {
+      params.append("run_in_background", "true");
+    }
+
     const response = await api.post<RunWorkflowResponse>(
-      `/api/v1/run/${request.flow_id}`,
+      `/api/v1/run/${request.flow_id}${params.toString() ? `?${params.toString()}` : ""}`,
       body,
     );
     return response.data;

@@ -278,10 +278,13 @@ services:
     restart: unless-stopped
 
   # Celery Worker for background job execution
+  # This worker has full access to the backend codebase and can execute
+  # background workflow jobs. It uses a dedicated Dockerfile that ensures
+  # celery is properly installed and configured.
   celery-worker:
     build:
       context: .
-      dockerfile: docker/dev.backend.Dockerfile
+      dockerfile: docker/dev.celery-worker.Dockerfile
       args:
         - GITHUB_TOKEN=${GITHUB_TOKEN}
     container_name: droqflow-celery-worker
@@ -289,6 +292,10 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      registry:
         condition: service_healthy
       backend:
         condition: service_started
@@ -308,17 +315,16 @@ services:
       # Celery configuration
       - LANGFLOW_REDIS_HOST=redis
       - LANGFLOW_REDIS_PORT=6379
-      - PYTHONPATH=/app/src:${PYTHONPATH}
+      # Allow Celery to run as root in Docker (required for pickle serialization)
+      - C_FORCE_ROOT=true
+      # PYTHONPATH ensures imports work: backend code is at /app/src/backend/base/langflow
+      - PYTHONPATH=/app/src/backend/base:/app/src:${PYTHONPATH}
     volumes:
       - langflow-data:/app/langflow-data
+      # Mount source code so worker can import all backend modules
       - ./src:/app/src
-    command: >
-      sh -c "cd /app/src/backend/base &&
-             python -m celery -A langflow.worker.celery_app worker
-             --loglevel=info
-             --concurrency=4
-             -n worker@%h
-             --max-tasks-per-child=1000"
+      - ./start-celery-worker.sh:/app/start-celery-worker.sh:ro
+    command: ["/bin/bash", "/app/start-celery-worker.sh"]
     networks:
       - droq-network
     restart: unless-stopped

@@ -2,7 +2,7 @@ import type { Dispatch, SetStateAction } from "react";
 import useFlowStore from "@/stores/flowStore";
 import PublishDropdown from "./deploy-dropdown";
 import PlaygroundButton from "./playground-button";
-import DroqWorkflowLifecycle from "../../droqWorkflowLifecycle";
+import RunBackgroundButton from "./run-background-button";
 
 type FlowToolbarOptionsProps = {
   open: boolean;
@@ -30,10 +30,7 @@ const FlowToolbarOptions = ({
           canvasOpen
         />
       </div>
-      <DroqWorkflowLifecycle
-        workflowName={workflowName}
-        userId={userId}
-      />
+      <RunBackgroundButton />
       <PublishDropdown
         openApiModal={openApiModal}
         setOpenApiModal={setOpenApiModal}

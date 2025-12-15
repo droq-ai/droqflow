@@ -14,14 +14,13 @@ from asgiref.sync import async_to_sync
 from celery import Task
 from celery.exceptions import SoftTimeLimitExceeded
 
-from langflow.api.v1.endpoints import simple_run_flow
+from langflow.api.v1.schemas import SimplifiedAPIRequest
 from langflow.core.celery_app import celery_app
-from langflow.schema.schema import SimplifiedAPIRequest
 from langflow.services.database.models.flow.model import Flow
 from langflow.services.database.models.user.model import User
 from langflow.services.deps import get_db_service
 from langflow.services.database.models.workflow_execution.model import WorkflowExecutionTable
-from langflow.log.logger import logger
+from lfx.log.logger import logger
 
 
 @celery_app.task(
@@ -31,6 +30,7 @@ from langflow.log.logger import logger
     soft_time_limit=3600,  # 1 hour soft limit
     time_limit=3700,  # 1 hour 10 minutes hard limit
     max_retries=0,  # Don't retry workflow executions automatically
+    queue="langflow",  # Explicitly set queue to ensure routing works
 )
 def execute_workflow_job(
     self: Task,
@@ -80,9 +80,19 @@ def execute_workflow_job(
             async with database_service.with_session() as session:
                 execution = await session.get(WorkflowExecutionTable, job_id)
                 if execution:
-                    execution.status = "RUNNING"
-                    execution.started_at = datetime.now(timezone.utc)
-                    await session.commit()
+                    # Only update if not already in a terminal state (prevents overwriting)
+                    if execution.status not in ("COMPLETED", "FAILED", "CANCELLED"):
+                        execution.status = "RUNNING"
+                        execution.started_at = datetime.now(timezone.utc)
+                        await session.commit()
+                        logger.info(f"[JOB] Status updated to RUNNING: job_id={job_id}, run_id={run_id}")
+                    else:
+                        logger.warning(
+                            f"[JOB] Not updating to RUNNING - already in terminal state: "
+                            f"job_id={job_id}, current_status={execution.status}"
+                        )
+                else:
+                    logger.warning(f"[JOB] Execution record not found for job_id={job_id} when updating to RUNNING")
         
         async_to_sync(update_to_running)()
         
@@ -135,18 +145,42 @@ def execute_workflow_job(
         execution_record = async_to_sync(get_execution_record)()
         
         # Reconstruct SimplifiedAPIRequest
-        input_request = SimplifiedAPIRequest(**input_request_data)
+        # IMPORTANT: Use run_id as session_id so runtime output can be queried by session_id
+        # This ensures the frontend can fetch runtime output using the run_id from job status
+        input_request_data_with_session = input_request_data.copy()
+        if not input_request_data_with_session.get("session_id"):
+            input_request_data_with_session["session_id"] = run_id
+        
+        input_request = SimplifiedAPIRequest(**input_request_data_with_session)
         
         # Execute workflow using EXACT same function as HTTP endpoint
         # This ensures identical execution path
-        result = async_to_sync(simple_run_flow)(
-            flow=flow,
-            input_request=input_request,
-            stream=False,  # Background jobs don't stream
-            api_key_user=user,
-            context=context_data,
-            run_id=run_id,
-        )
+        # Lazy import to avoid circular dependency
+        from langflow.api.v1.endpoints import simple_run_flow
+        
+        logger.info(f"[JOB] Starting workflow execution: job_id={job_id}, run_id={run_id}, flow_id={flow_id}")
+        
+        try:
+            result = async_to_sync(simple_run_flow)(
+                flow=flow,
+                input_request=input_request,
+                stream=False,  # Background jobs don't stream
+                api_key_user=user,
+                context=context_data,
+                run_id=run_id,
+            )
+        except Exception as exec_error:
+            # Log the full exception for debugging
+            import traceback
+            error_traceback = traceback.format_exc()
+            logger.error(
+                f"[JOB] Workflow execution raised exception: job_id={job_id}, "
+                f"error={str(exec_error)}, traceback:\n{error_traceback}"
+            )
+            # Re-raise to be caught by outer exception handler
+            raise
+        
+        logger.info(f"[JOB] Workflow execution finished (no exceptions): job_id={job_id}, run_id={run_id}")
         
         # Update execution record with success
         async def update_success():
@@ -161,6 +195,9 @@ def execute_workflow_job(
                     execution.completed_at = datetime.now(timezone.utc)
                     execution.progress = 1.0
                     await session.commit()
+                    logger.info(f"[JOB] Status updated to COMPLETED: job_id={job_id}")
+                else:
+                    logger.warning(f"[JOB] Execution record not found for job_id={job_id} when updating success")
         
         async_to_sync(update_success)()
         
@@ -189,17 +226,33 @@ def execute_workflow_job(
         
     except Exception as e:
         # Update execution record with error
+        import traceback
         error_msg = str(e)
-        logger.error(f"[JOB] Workflow execution failed: job_id={job_id}, error={error_msg}")
+        error_traceback = traceback.format_exc()
+        logger.error(
+            f"[JOB] Workflow execution failed: job_id={job_id}, run_id={run_id}, "
+            f"error={error_msg}, traceback:\n{error_traceback}"
+        )
         
         async def update_error():
             async with database_service.with_session() as session:
                 execution = await session.get(WorkflowExecutionTable, job_id)
                 if execution:
-                    execution.status = "FAILED"
-                    execution.error_message = error_msg
-                    execution.completed_at = datetime.now(timezone.utc)
-                    await session.commit()
+                    # Only update to FAILED if not already in a terminal state
+                    # This prevents overwriting COMPLETED status if there's a race condition
+                    if execution.status not in ("COMPLETED", "FAILED", "CANCELLED"):
+                        execution.status = "FAILED"
+                        execution.error_message = error_msg[:1000]  # Limit error message length
+                        execution.completed_at = datetime.now(timezone.utc)
+                        await session.commit()
+                        logger.info(f"[JOB] Status updated to FAILED: job_id={job_id}")
+                    else:
+                        logger.warning(
+                            f"[JOB] Not updating status to FAILED - already in terminal state: "
+                            f"job_id={job_id}, current_status={execution.status}"
+                        )
+                else:
+                    logger.warning(f"[JOB] Execution record not found for job_id={job_id} when updating error")
         
         async_to_sync(update_error)()
         raise

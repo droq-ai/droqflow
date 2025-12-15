@@ -4,6 +4,7 @@ import { EventDeliveryType } from "@/constants/enums";
 import useFlowStore from "@/stores/flowStore";
 import { ENABLE_PUBLISH } from "@/customization/feature-flags";
 import { useState } from "react";
+import { useGetFlowJobStatus } from "@/controllers/API/queries/jobs/use-get-flow-job-status";
 
 interface PlaygroundButtonProps {
   open: boolean; // kept for interface compatibility (unused)
@@ -43,34 +44,102 @@ const DisabledButton = () => (
   </div>
 );
 
+const StopButton = () => (
+  <div
+    data-testid="playground-stop-btn"
+    className="playground-btn-flow-toolbar hover:bg-accent"
+  >
+    <ForwardedIconComponent
+      name="Square"
+      className="h-4 w-4 transition-all"
+      strokeWidth={ENABLE_PUBLISH ? 2 : 1.5}
+    />
+    <span className="hidden md:block">Stop</span>
+  </div>
+);
+
 const PlaygroundButton = ({
   open,
   setOpen,
   canvasOpen,
 }: PlaygroundButtonProps) => {
   const buildFlow = useFlowStore((state) => state.buildFlow);
-  const [isRunning, setIsRunning] = useState(false);
+  const stopBuilding = useFlowStore((state) => state.stopBuilding);
+  const isBuilding = useFlowStore((state) => state.isBuilding);
+  const currentFlow = useFlowStore((state) => state.currentFlow);
+  const flowId = currentFlow?.id;
 
-  const handleRun = async () => {
-    if (isRunning) return;
-    try {
-      setIsRunning(true);
-      // Mirror node play behavior: delegate to flowStore.buildFlow
-      await buildFlow({
-        eventDelivery: EventDeliveryType.STREAMING,
-      });
-    } finally {
-      setIsRunning(false);
-    }
+  // Check background job status for full lifecycle management
+  const { data: jobStatus } = useGetFlowJobStatus(flowId ?? null, {
+    enabled: !!flowId,
+    refetchInterval: (data) => {
+      // Poll when running or pending, stop when completed/failed/cancelled
+      const shouldPoll = data?.status === "RUNNING" || data?.status === "PENDING";
+      return shouldPoll ? 2000 : false;
+    },
+  });
+  
+  // Lifecycle states
+  const isBackgroundJobRunning = jobStatus?.status === "RUNNING";
+  const isBackgroundJobPending = jobStatus?.status === "PENDING";
+  const isBackgroundJobActive = isBackgroundJobRunning || isBackgroundJobPending;
+
+  const handlePlay = async () => {
+    // Prevent play if building or background job is active
+    if (isBuilding || isBackgroundJobActive) return;
+    // Mirror node play behavior: delegate to flowStore.buildFlow
+    await buildFlow({
+      eventDelivery: EventDeliveryType.STREAMING,
+    });
   };
 
+  const handleStop = () => {
+    stopBuilding();
+  };
+
+  // Lifecycle Management:
+  // 1. If building (playground/test run): Show Stop button (can stop the build)
+  // 2. If background job is active: Show Play button DISABLED (can't start test run)
+  // 3. Otherwise: Show Play button enabled
+
+  // State 1: Building (playground/test run) - show Stop button
+  if (isBuilding) {
+    return (
+      <div
+        onClick={handleStop}
+        role="button"
+        tabIndex={0}
+        data-testid="playground-stop-direct"
+        className="cursor-pointer"
+      >
+        <StopButton />
+      </div>
+    );
+  }
+
+  // State 2: Background job active - show Play button DISABLED
+  if (isBackgroundJobActive) {
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        data-testid="playground-btn-disabled"
+        className="cursor-not-allowed"
+        aria-disabled="true"
+      >
+        <DisabledButton />
+      </div>
+    );
+  }
+
+  // State 3: Idle - show Play button enabled
   return (
     <div
-      onClick={handleRun}
+      onClick={handlePlay}
       role="button"
       tabIndex={0}
       data-testid="playground-run-direct"
-      className={isRunning ? "opacity-60 pointer-events-none" : ""}
+      className="cursor-pointer"
     >
       <ActiveButton />
     </div>

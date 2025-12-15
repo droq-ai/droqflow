@@ -7,6 +7,26 @@ from celery.exceptions import SoftTimeLimitExceeded
 
 from langflow.core.celery_app import celery_app
 
+# Import background job tasks so they're registered with Celery
+# This ensures the worker can discover and execute these tasks
+# Note: jobs.py uses lazy import for endpoints to avoid circular dependency
+import sys
+try:
+    from langflow.api.v1.jobs import execute_workflow_job  # noqa: F401
+    
+    # Verify task is registered
+    task_name = execute_workflow_job.name
+    if task_name in celery_app.tasks:
+        print(f"✅ Successfully registered task: {task_name}", file=sys.stderr, flush=True)
+    else:
+        print(f"⚠️  Task {task_name} not found in celery_app.tasks", file=sys.stderr, flush=True)
+        print(f"Available tasks: {list(celery_app.tasks.keys())[:10]}", file=sys.stderr, flush=True)
+except Exception as e:
+    print(f"❌ ERROR: Failed to import jobs module: {e}", file=sys.stderr, flush=True)
+    import traceback
+    traceback.print_exc(file=sys.stderr)
+    # Don't exit - let worker start with other tasks
+
 # Re-export for compatibility with celery CLI commands
 # This allows: celery -A langflow.worker.celery_app worker
 __all__ = ["celery_app"]

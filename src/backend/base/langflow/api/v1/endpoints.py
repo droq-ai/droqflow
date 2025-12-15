@@ -1175,3 +1175,171 @@ async def cancel_job(
         "status": "CANCELLED",
         "message": f"Job {job_id} has been cancelled",
     }
+
+
+@router.get("/flows/{flow_id}/job-status")
+async def get_flow_job_status(
+    flow_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    session: DbSession,
+) -> dict:
+    """Get the status of the most recent background workflow job for a flow.
+    
+    Args:
+        flow_id: The flow ID
+        session: Database session
+        current_user: Current authenticated user
+        
+    Returns:
+        dict containing:
+        - job_id: The job identifier (if exists)
+        - status: Job status (PENDING, RUNNING, COMPLETED, FAILED, CANCELLED) or None if no job
+        - run_id: Workflow run identifier
+        - progress: Execution progress (0.0 to 1.0)
+        - started_at: When the job started
+        - completed_at: When the job completed (if applicable)
+        - error_message: Error message if failed
+        
+    Raises:
+        HTTPException: 403 if user doesn't have access to the flow
+    """
+    # Validate flow_id and check user access to flow
+    try:
+        flow_uuid = UUID(flow_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid flow_id: {flow_id}"
+        )
+    
+    # Check if user has access to the flow
+    flow = await session.get(Flow, flow_uuid)
+    if not flow:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Flow {flow_id} not found"
+        )
+    
+    if current_user and flow.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have access to this flow"
+        )
+    
+    # Get the most recent execution for this flow
+    # Only return active jobs (PENDING, RUNNING) or very recent completed/failed jobs (last 5 minutes)
+    from sqlmodel import select, desc, and_, or_
+    from datetime import timedelta
+    
+    # Only show jobs that are active or completed/failed in the last 5 minutes
+    five_minutes_ago = datetime.now(timezone.utc) - timedelta(minutes=5)
+    
+    stmt = (
+        select(WorkflowExecutionTable)
+        .where(
+            and_(
+                WorkflowExecutionTable.flow_id == flow_uuid,
+                or_(
+                    # Active jobs
+                    WorkflowExecutionTable.status.in_(["PENDING", "RUNNING"]),
+                    # Recent completed/failed jobs (within last 5 minutes)
+                    and_(
+                        WorkflowExecutionTable.status.in_(["COMPLETED", "FAILED", "CANCELLED"]),
+                        WorkflowExecutionTable.completed_at >= five_minutes_ago
+                    ),
+                    # Jobs that started recently but don't have completed_at yet
+                    and_(
+                        WorkflowExecutionTable.started_at >= five_minutes_ago,
+                        WorkflowExecutionTable.completed_at.is_(None)
+                    )
+                )
+            )
+        )
+        .order_by(desc(WorkflowExecutionTable.started_at))
+        .limit(1)
+    )
+    result = await session.exec(stmt)
+    execution = result.first()
+    
+    if not execution:
+        return {
+            "job_id": None,
+            "status": None,
+            "run_id": None,
+            "progress": 0.0,
+            "started_at": None,
+            "completed_at": None,
+            "error_message": None,
+        }
+    
+    # Check user access to execution
+    if current_user and execution.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have access to this job"
+        )
+    
+    # Priority: Database status is source of truth, but sync with Celery for terminal states
+    # The job itself updates the database when it starts (sets started_at and status to RUNNING)
+    # So if started_at is set, the job is RUNNING regardless of Celery state
+    
+    status_to_return = execution.status
+    needs_commit = False
+    
+    # If started_at is set, the job is RUNNING (job updates DB when it starts)
+    if execution.started_at and execution.status == "PENDING":
+        execution.status = "RUNNING"
+        status_to_return = "RUNNING"
+        needs_commit = True
+    
+    # Get Celery result for additional info (mainly for terminal states)
+    celery_result = AsyncResult(execution.execution_id, app=celery_app)
+    celery_state = celery_result.state
+    
+    # Sync terminal states from Celery (SUCCESS, FAILURE, REVOKED)
+    # But trust database for RUNNING state (job updates it when it starts)
+    if celery_state in ("SUCCESS", "COMPLETED"):
+        if execution.status != "COMPLETED":
+            execution.status = "COMPLETED"
+            if not execution.completed_at:
+                execution.completed_at = datetime.now(timezone.utc)
+            execution.progress = 1.0
+            status_to_return = "COMPLETED"
+            needs_commit = True
+    elif celery_state == "FAILURE":
+        if execution.status != "FAILED":
+            execution.status = "FAILED"
+            if celery_result.info:
+                execution.error_message = str(celery_result.info)
+            if not execution.completed_at:
+                execution.completed_at = datetime.now(timezone.utc)
+            status_to_return = "FAILED"
+            needs_commit = True
+    elif celery_state == "REVOKED":
+        if execution.status != "CANCELLED":
+            execution.status = "CANCELLED"
+            if not execution.completed_at:
+                execution.completed_at = datetime.now(timezone.utc)
+            status_to_return = "CANCELLED"
+            needs_commit = True
+    elif celery_state == "STARTED":
+        # Celery says started - ensure DB reflects this
+        if execution.status != "RUNNING":
+            execution.status = "RUNNING"
+            if not execution.started_at:
+                execution.started_at = datetime.now(timezone.utc)
+            status_to_return = "RUNNING"
+            needs_commit = True
+    
+    if needs_commit:
+        await session.commit()
+    
+    return {
+        "job_id": execution.execution_id,
+        "status": status_to_return,
+        "run_id": execution.run_id,
+        "progress": execution.progress,
+        "started_at": execution.started_at.isoformat() if execution.started_at else None,
+        "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
+        "error_message": execution.error_message,
+    }
