@@ -3,12 +3,14 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import os
 from collections.abc import AsyncIterator, Iterator
 from copy import deepcopy
 from textwrap import dedent
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, get_type_hints
 from uuid import UUID
 
+import httpx
 import nanoid
 import pandas as pd
 import yaml
@@ -40,6 +42,7 @@ from lfx.template.field.base import UNDEFINED, Input, Output
 from lfx.template.frontend_node.custom_components import ComponentFrontendNode
 from lfx.utils.async_helpers import run_until_complete
 from lfx.utils.util import find_closest_match
+from lfx.log.logger import logger
 
 from .custom_component import CustomComponent
 
@@ -377,6 +380,538 @@ class Component(CustomComponent):
         memo[id(self)] = new_component
         return new_component
 
+    def _deserialize_result(self, result: Any, result_type: str) -> Any:
+        """Deserialize result from executor, reconstructing Langflow types.
+        
+        Args:
+            result: Serialized result (usually a dict)
+            result_type: Original type name (e.g., "Data", "Message")
+            
+        Returns:
+            Deserialized result with proper types reconstructed
+        """
+        if not isinstance(result, dict):
+            return result
+        
+        # Try to reconstruct Data or Message objects
+        try:
+            from lfx.schema.message import Message
+            from lfx.schema.data import Data
+            
+            # Check if it looks like a Message (has Message-specific fields)
+            if result_type == "Message" or (
+                isinstance(result, dict) and 
+                ("text" in result or "sender" in result or "category" in result or "timestamp" in result)
+            ):
+                # Fix timestamp format if present (convert various formats to YYYY-MM-DD HH:MM:SS UTC)
+                if "timestamp" in result and isinstance(result["timestamp"], str):
+                    timestamp = result["timestamp"]
+                    # Convert ISO format with T separator to space (e.g., "2025-11-14T13:09:23 UTC" -> "2025-11-14 13:09:23 UTC")
+                    if "T" in timestamp:
+                        # Replace T with space, but preserve the UTC part
+                        timestamp = timestamp.replace("T", " ")
+                    # Convert ISO format with timezone to UTC format
+                    if "+00:00" in timestamp:
+                        timestamp = timestamp.replace("+00:00", " UTC")
+                    elif timestamp.endswith("Z"):
+                        timestamp = timestamp.replace("Z", " UTC")
+                    elif "Z " in timestamp:
+                        timestamp = timestamp.replace("Z ", " UTC ")
+                    result["timestamp"] = timestamp
+                
+                # Check if it has the data structure from model_dump
+                if "data" in result:
+                    # The data might be a nested dict or a Data object dict
+                    data_value = result["data"]
+                    # If data is a dict (from model_dump), use it directly
+                    if isinstance(data_value, dict):
+                        # Create Message with the data dict
+                        return Message(data=data_value, **{k: v for k, v in result.items() if k != "data"})
+                    else:
+                        # If data is already a Data object or something else, reconstruct
+                        return Message(**result)
+                elif any(key in result for key in ["text", "sender", "category", "session_id"]):
+                    # It's a flattened Message dict - put it in data
+                    return Message(data=result)
+            
+            # Check if it looks like a Data object
+            if result_type == "Data" or (
+                isinstance(result, dict) and 
+                ("data" in result or "text_key" in result)
+            ):
+                return Data(**result)
+                
+        except Exception as e:
+            logger.debug(f"[DESERIALIZE] Could not reconstruct {result_type} from dict: {e}")
+            # Return as-is if reconstruction fails
+            pass
+        
+        # For lists/tuples, recursively deserialize items
+        if isinstance(result, list):
+            return [self._deserialize_result(item, "Unknown") for item in result]
+        
+        # For dicts, recursively deserialize values
+        if isinstance(result, dict):
+            return {k: self._deserialize_result(v, "Unknown") for k, v in result.items()}
+        
+        return result
+
+    def _serialize_value(self, value: Any) -> Any:
+        """Recursively serialize a value, handling non-serializable objects.
+        
+        Args:
+            value: Value to serialize
+            
+        Returns:
+            Serialized value (JSON-serializable)
+        """
+        # Handle None
+        if value is None:
+            return None
+        
+        # Handle primitives
+        if isinstance(value, (str, int, float, bool)):
+            return value
+        
+        # Handle datetime objects
+        from datetime import datetime, date, time
+        if isinstance(value, (datetime, date, time)):
+            if isinstance(value, datetime):
+                # Convert to ISO format string
+                return value.isoformat()
+            elif isinstance(value, date):
+                return value.isoformat()
+            elif isinstance(value, time):
+                return value.isoformat()
+        
+        # Handle UUID objects
+        from uuid import UUID
+        if isinstance(value, UUID):
+            return str(value)
+        
+        # Handle dict - recursively serialize values
+        if isinstance(value, dict):
+            return {k: self._serialize_value(v) for k, v in value.items()}
+        
+        # Handle list/tuple - recursively serialize items
+        if isinstance(value, (list, tuple)):
+            return [self._serialize_value(item) for item in value]
+        
+        # Handle objects with model_dump (Pydantic models)
+        if hasattr(value, "model_dump"):
+            try:
+                dumped = value.model_dump()
+                # Recursively serialize the dumped result to handle nested datetime objects
+                return self._serialize_value(dumped)
+            except Exception:
+                pass
+        
+        # Handle objects with dict() method
+        if hasattr(value, "dict"):
+            try:
+                dumped = value.dict()
+                return self._serialize_value(dumped)
+            except Exception:
+                pass
+        
+        # Handle objects with __dict__
+        if hasattr(value, "__dict__"):
+            try:
+                # Skip objects that are likely graph/vertex related
+                class_name = value.__class__.__name__
+                if any(skip in class_name for skip in ["Vertex", "Graph", "Edge", "EventManager"]):
+                    return None
+                return {k: self._serialize_value(v) for k, v in value.__dict__.items() if not k.startswith("_")}
+            except Exception:
+                pass
+        
+        # Fallback: convert to string representation
+        try:
+            return str(value)
+        except Exception:
+            return None
+
+    def _serialize_for_executor(self) -> dict[str, Any]:
+        """Serialize component state for executor API.
+
+        Returns:
+            Dictionary containing component state for remote execution
+        """
+        # Get the actual module path where the class is defined FIRST
+        component_class = self.__class__
+        component_class_name = component_class.__name__
+        component_module = component_class.__module__
+        
+        logger.info(
+            f"[SERIALIZE] Component {component_class_name} has module: {component_module}"
+        )
+        
+        # If module is lfx.custom.validate or similar, try to find the real module
+        if component_module in ("lfx.custom.validate", "lfx.custom.custom_component.component"):
+            logger.info(
+                f"[SERIALIZE] Module path is incorrect ({component_module}), attempting to find correct module"
+            )
+            # Use inspect to get the actual file where the class is defined
+            try:
+                import importlib
+                import os
+                
+                # Get the file where the class is actually defined
+                class_file = None
+                try:
+                    class_file = inspect.getfile(component_class)
+                    logger.info(f"[SERIALIZE] Class file path: {class_file}")
+                except (OSError, TypeError) as e:
+                    logger.warning(f"[SERIALIZE] Could not get file path using inspect.getfile: {e}")
+                    # Try alternative: check if class has __file__ attribute
+                    if hasattr(component_class, "__file__"):
+                        class_file = component_class.__file__
+                        logger.info(f"[SERIALIZE] Got file path from __file__: {class_file}")
+                    else:
+                        # Try to get from the module
+                        try:
+                            mod = inspect.getmodule(component_class)
+                            if mod and hasattr(mod, "__file__"):
+                                class_file = mod.__file__
+                                logger.info(f"[SERIALIZE] Got file path from module: {class_file}")
+                        except Exception:
+                            pass
+                
+                # First, try to derive module from file path (most reliable)
+                if class_file:
+                    # File path example: /app/src/lfx/src/lfx/components/input_output/text.py
+                    # Module should be: lfx.components.input_output.text
+                    if "lfx" in class_file:
+                        # Find the lfx/src or lfx directory in the path
+                        parts = class_file.split(os.sep)
+                        try:
+                            # Look for 'lfx' directory in path
+                            lfx_idx = next(i for i, p in enumerate(parts) if p == "lfx")
+                            # Get path after lfx/src/ or lfx/
+                            if lfx_idx + 1 < len(parts) and parts[lfx_idx + 1] == "src":
+                                module_parts = parts[lfx_idx + 2:-1]  # Skip 'lfx', 'src', and filename
+                            else:
+                                module_parts = parts[lfx_idx + 1:-1]  # Skip 'lfx' and filename
+                            
+                            # Remove 'src' if it's in the path
+                            if "src" in module_parts:
+                                module_parts = [p for p in module_parts if p != "src"]
+                            
+                            # Build module path
+                            if module_parts:
+                                potential_module = "lfx." + ".".join(module_parts)
+                                # Verify the module exists and has the class
+                                try:
+                                    mod = importlib.import_module(potential_module)
+                                    if hasattr(mod, component_class_name):
+                                        component_module = potential_module
+                                        logger.info(
+                                            f"[SERIALIZE] Found module {component_module} for {component_class_name} from file path {class_file}"
+                                        )
+                                except Exception as e:
+                                    logger.debug(f"[SERIALIZE] Could not import {potential_module}: {e}")
+                                    pass
+                        except (StopIteration, IndexError):
+                            pass
+                else:
+                    logger.debug("[SERIALIZE] No class file available, skipping file path detection")
+                
+                # If still not found, try to find the module by checking the MRO
+                # But only check modules that actually contain the class name
+                if component_module in ("lfx.custom.validate", "lfx.custom.custom_component.component"):
+                    logger.info(f"[SERIALIZE] Trying MRO search for {component_class_name}")
+                    for cls in component_class.__mro__:
+                        if cls.__module__ and not cls.__module__.startswith("lfx.custom"):
+                            logger.debug(f"[SERIALIZE] Checking MRO class {cls.__name__} in module {cls.__module__}")
+                            # Check if this class is actually defined in that module
+                            try:
+                                mod = importlib.import_module(cls.__module__)
+                                if hasattr(mod, component_class_name):
+                                    component_module = cls.__module__
+                                    logger.info(
+                                        f"[SERIALIZE] Found module {component_module} for {component_class_name} from MRO (class {cls.__name__})"
+                                    )
+                                    break
+                            except Exception as e:
+                                logger.debug(f"[SERIALIZE] Could not check MRO module {cls.__module__}: {e}")
+                                continue
+                    
+                    # If still not found, log a warning
+                    if component_module in ("lfx.custom.validate", "lfx.custom.custom_component.component"):
+                        logger.error(
+                            f"[SERIALIZE] FAILED to find correct module for {component_class_name}. "
+                            f"Module path detection failed. MRO classes: {[c.__name__ for c in component_class.__mro__]}"
+                        )
+            except Exception as e:
+                logger.debug(f"Could not determine module path from file: {e}")
+
+        # Now get component code
+        component_code = None
+        
+        # ALWAYS try to get code directly from the class first (most reliable)
+        try:
+            component_code = inspect.getsource(component_class)
+            logger.info(f"[SERIALIZE] Got source code directly for {component_class_name} from class")
+        except (OSError, TypeError) as e:
+            logger.debug(f"[SERIALIZE] Could not get source directly: {e}")
+            
+            # If direct source fails, try to get from the correct module (if we have it)
+            if component_module and component_module not in ("lfx.custom.validate", "lfx.custom.custom_component.component"):
+                try:
+                    import importlib
+                    mod = importlib.import_module(component_module)
+                    if hasattr(mod, component_class_name):
+                        # Get the entire module source (includes imports)
+                        component_code = inspect.getsource(mod)
+                        logger.info(f"[SERIALIZE] Got module source code for {component_class_name} from {component_module}")
+                    else:
+                        logger.warning(f"[SERIALIZE] Module {component_module} does not have class {component_class_name}")
+                except Exception as e2:
+                    logger.warning(f"[SERIALIZE] Could not get code from module {component_module}: {e2}")
+            
+            # If module path is wrong, try to find the actual component file
+            if not component_code:
+                try:
+                    # Try to get the actual component file by importing the correct module
+                    # Component name maps to module path: TextInput -> lfx.components.input_output.text
+                    component_name = getattr(self, "name", None) or getattr(component_class, "name", None)
+                    
+                    # Dynamically search for component module
+                    potential_modules = []
+                    
+                    # Build potential module paths based on class name patterns
+                    if component_class_name.endswith("Component"):
+                        base_name = component_class_name[:-9]  # Remove "Component"
+                        
+                        # Generate potential module paths based on naming patterns
+                        # TextInputComponent -> TextInput -> text, text_input, etc.
+                        name_variants = [
+                            base_name.lower(),  # textinput
+                            base_name.lower().replace("_", ""),  # textinput (if already lowercase)
+                        ]
+                        
+                        # Handle camelCase: TextInput -> text_input
+                        import re
+                        snake_case = re.sub(r'(?<!^)(?=[A-Z])', '_', base_name).lower()
+                        if snake_case not in name_variants:
+                            name_variants.append(snake_case)
+                        
+                        # Handle special cases: APIRequest -> api_request
+                        if base_name.startswith("API"):
+                            api_variant = base_name.lower().replace("api", "api_")
+                            if api_variant not in name_variants:
+                                name_variants.append(api_variant)
+                        
+                        # Try common component directories
+                        common_dirs = [
+                            "input_output",
+                            "data", 
+                            "processing",
+                            "logic",
+                            "tools",
+                            "agents",
+                        ]
+                        
+                        for variant in name_variants:
+                            for dir_name in common_dirs:
+                                potential_modules.append(f"lfx.components.{dir_name}.{variant}")
+                            # Also try root components directory
+                            potential_modules.append(f"lfx.components.{variant}")
+                    
+                    # Based on component name attribute
+                    if component_name:
+                        name_lower = component_name.lower()
+                        for dir_name in ["input_output", "data", "processing", "logic", "tools"]:
+                            potential_modules.append(f"lfx.components.{dir_name}.{name_lower}")
+                        potential_modules.append(f"lfx.components.{name_lower}")
+                    
+                    # Remove duplicates while preserving order
+                    seen = set()
+                    unique_modules = []
+                    for mod in potential_modules:
+                        if mod not in seen:
+                            seen.add(mod)
+                            unique_modules.append(mod)
+                    potential_modules = unique_modules
+                    
+                    if potential_modules:
+                        
+                        for mod_path in potential_modules:
+                            try:
+                                import importlib
+                                mod = importlib.import_module(mod_path)
+                                if hasattr(mod, component_class_name):
+                                    # Get the file path from the module
+                                    mod_file = inspect.getfile(mod)
+                                    if mod_file and os.path.exists(mod_file):
+                                        with open(mod_file, 'r') as f:
+                                            component_code = f.read()
+                                        logger.info(f"[SERIALIZE] Got source code from module file: {mod_file} (module: {mod_path})")
+                                        break
+                            except (ImportError, AttributeError, FileNotFoundError):
+                                continue
+                    
+                    # Fallback: try to get file path directly (but skip validation files)
+                    if not component_code:
+                        class_file = inspect.getfile(component_class)
+                        if class_file and "lfx" in class_file and "validate.py" not in class_file:
+                            # Read the file directly
+                            with open(class_file, 'r') as f:
+                                component_code = f.read()
+                            logger.info(f"[SERIALIZE] Got source code from file: {class_file}")
+                except Exception as e3:
+                    logger.debug(f"[SERIALIZE] Could not get code from file/module: {e3}")
+            
+            # Last resort: try existing _code ONLY if it's not from validation module
+            if not component_code and hasattr(self, "_code") and self._code:
+                # Check if _code contains the actual component class (not validation module)
+                if component_class_name in self._code and "ValidationError" not in self._code[:500]:
+                    component_code = self._code
+                    logger.info(f"[SERIALIZE] Using existing _code for {component_class_name}")
+                else:
+                    logger.warning(
+                        f"[SERIALIZE] Skipping _code - appears to be from wrong module "
+                        f"(contains ValidationError, missing {component_class_name})"
+                    )
+        
+        if not component_code:
+            logger.error(
+                f"[SERIALIZE] FAILED to get component code for {component_class_name}. "
+                f"Module={component_module}, File={inspect.getfile(component_class) if hasattr(component_class, '__file__') or hasattr(inspect.getmodule(component_class), '__file__') else 'unknown'}"
+            )
+
+        logger.info(
+            f"[SERIALIZE] Final serialization: module={component_module}, "
+            f"code_available={component_code is not None and len(component_code or '') > 0}"
+        )
+
+        # Serialize parameters and config, handling non-serializable objects
+        serialized_parameters = self._serialize_value(self._parameters)
+        serialized_config = self._serialize_value({
+            k: v
+            for k, v in self.__config.items()
+            if k not in ["_vertex", "_event_manager"]
+        })
+        
+        # Serialize current input values from _inputs (these come from upstream components)
+        # This is critical for workflow execution - inputs contain the actual runtime values
+        serialized_input_values = {}
+        for input_name, input_obj in self._inputs.items():
+            try:
+                # Get the current value of the input (may come from upstream component output)
+                input_value = input_obj.value
+                # Only serialize if it's not UNDEFINED and not a Component reference
+                if input_value != UNDEFINED and not isinstance(input_value, Component):
+                    serialized_input_values[input_name] = self._serialize_value(input_value)
+            except Exception as e:
+                logger.debug(f"[SERIALIZE] Could not serialize input {input_name}: {e}")
+        
+        return {
+            "component_class": component_class_name,
+            "component_module": component_module,
+            "component_code": component_code,  # Include code as fallback
+            "parameters": serialized_parameters,
+            "input_values": serialized_input_values,  # Current input values from upstream
+            "config": serialized_config,
+            "display_name": self.display_name,
+            "component_id": self.get_id(),
+        }
+
+    def _should_use_executor(self) -> bool:
+        """Determine if component should execute via executor node.
+
+        Returns:
+            True if executor should be used, False for local execution
+        """
+        # Always use executor - local execution disabled
+        # Check component-level override (for future use if needed)
+        if hasattr(self, "_execution_mode"):
+            return self._execution_mode != "local"  # Only skip if explicitly set to local
+
+        # Always return True to force executor usage
+        return True
+
+    async def _execute_via_executor_api(
+        self, method_name: str, is_async: bool, timeout: int = 30
+    ) -> Any:
+        """Execute component method via executor node API.
+
+        Args:
+            method_name: Name of the method to execute
+            is_async: Whether the method is async
+            timeout: Execution timeout in seconds
+
+        Returns:
+            Method execution result
+
+        Raises:
+            Exception: If execution fails or executor is unavailable
+        """
+        executor_url = os.getenv("LANGFLOW_EXECUTOR_NODE_URL", "http://localhost:8000")
+        if not executor_url:
+            raise ValueError(
+                "LANGFLOW_EXECUTOR_NODE_URL not set. "
+                "All components must execute via executor node. "
+                "Please set LANGFLOW_EXECUTOR_NODE_URL environment variable."
+            )
+
+        # Serialize component state
+        component_state = self._serialize_for_executor()
+        
+        # Log what we're sending
+        logger.info(
+            f"[EXECUTOR] Serialized component state: "
+            f"class={component_state['component_class']}, "
+            f"module={component_state['component_module']}, "
+            f"code_length={len(component_state.get('component_code', '') or '') if component_state.get('component_code') else 0}"
+        )
+
+        # Prepare request payload
+        payload = {
+            "component_state": component_state,
+            "method_name": method_name,
+            "is_async": is_async,
+            "timeout": timeout,
+        }
+
+        # Call executor API
+        async with httpx.AsyncClient(timeout=timeout + 10) as client:
+            try:
+                logger.info(
+                    f"[EXECUTOR] Calling executor node at {executor_url}/api/v1/execute "
+                    f"for method '{method_name}' in component '{self.display_name}'"
+                )
+                response = await client.post(
+                    f"{executor_url.rstrip('/')}/api/v1/execute", json=payload
+                )
+                response.raise_for_status()
+                result_data = response.json()
+
+                if not result_data.get("success", False):
+                    error_msg = result_data.get("error", "Unknown error")
+                    raise RuntimeError(f"Executor execution failed: {error_msg}")
+
+                # Deserialize result
+                result = result_data.get("result")
+                execution_time = result_data.get("execution_time", 0)
+                result_type = result_data.get("result_type", "Unknown")
+
+                logger.info(
+                    f"[EXECUTOR] Method '{method_name}' completed successfully "
+                    f"in {execution_time:.3f}s, result type: {result_type}"
+                )
+
+                # Reconstruct result object if it's a serialized Langflow type
+                result = self._deserialize_result(result, result_type)
+                return result
+
+            except httpx.HTTPError as e:
+                logger.error(f"[EXECUTOR] HTTP error calling executor: {e}")
+                raise RuntimeError(f"Failed to call executor node: {e}") from e
+            except Exception as e:
+                logger.error(f"[EXECUTOR] Error executing via executor: {e}")
+                raise
+
     def set_class_code(self) -> None:
         # Get the source code of the calling class
         if self._code:
@@ -614,9 +1149,20 @@ class Component(CustomComponent):
                 continue
             try:
                 source_code = inspect.getsource(method)
+                logger.debug(
+                    "[COMPONENT EXECUTION] Source code for method '%s' in component '%s':\n%s",
+                    output.method,
+                    self.display_name,
+                    source_code,
+                )
                 ast_tree = ast.parse(dedent(source_code))
             except Exception:  # noqa: BLE001
                 ast_tree = ast.parse(dedent(self._code or ""))
+                logger.debug(
+                    "[COMPONENT EXECUTION] Using fallback code for method '%s' in component '%s'",
+                    output.method,
+                    self.display_name,
+                )
 
             visitor = RequiredInputsVisitor(self._inputs)
             visitor.visit(ast_tree)
@@ -1191,11 +1737,66 @@ class Component(CustomComponent):
             raise ValueError(msg)
 
         method = getattr(self, output.method)
+
         try:
-            result = await method() if inspect.iscoroutinefunction(method) else await asyncio.to_thread(method)
+            source_code = inspect.getsource(method)
+            logger.debug(
+                "[COMPONENT EXECUTION] Source code for method '%s' in component '%s':\n%s",
+                output.method,
+                self.display_name,
+                source_code,
+            )
+        except Exception as e:
+            logger.debug(
+                "[COMPONENT EXECUTION] Could not get source code for method '%s' in component '%s': %s",
+                output.method,
+                self.display_name,
+                e,
+            )
+
+        is_async = inspect.iscoroutinefunction(method)
+        logger.info(
+            "[COMPONENT EXECUTION] Executing method '%s' for output '%s' in component '%s' (async=%s)",
+            output.method,
+            output.name,
+            self.display_name,
+            is_async,
+        )
+
+        try:
+            # Always use executor node - local execution disabled
+            logger.info(
+                f"[EXECUTOR] Routing execution to executor node for method '{output.method}'"
+            )
+            result = await self._execute_via_executor_api(
+                method_name=output.method, is_async=is_async, timeout=30
+            )
+            # Local execution commented out - all components execute via executor
+            # result = await method() if is_async else await asyncio.to_thread(method)
+            logger.info(
+                "[COMPONENT EXECUTION] Method '%s' completed. Result type: %s, Result preview: %s",
+                output.method,
+                type(result).__name__,
+                str(result)[:500],
+            )
         except TypeError as e:
+            logger.error(
+                "[COMPONENT EXECUTION] TypeError executing method '%s' in component '%s': %s",
+                output.method,
+                self.display_name,
+                e,
+            )
             msg = f'Error running method "{output.method}": {e}'
             raise TypeError(msg) from e
+        except Exception as e:
+            logger.error(
+                "[COMPONENT EXECUTION] Exception executing method '%s' in component '%s': %s: %s",
+                output.method,
+                self.display_name,
+                type(e).__name__,
+                e,
+            )
+            raise
 
         if (
             self._vertex is not None
