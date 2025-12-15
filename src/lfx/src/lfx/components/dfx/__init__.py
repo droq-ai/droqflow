@@ -14,17 +14,23 @@ if TYPE_CHECKING:
     from lfx.components.dfx.multiply import DFXMultiplyComponent
     from lfx.components.dfx.embeddings import MiniLMEmbeddingsComponent
     from lfx.components.dfx.export_embeddings import DFXExportEmbeddingsDataComponent
+    from lfx.components.dfx.merge import DFXMergeComponent
+    from lfx.components.dfx.split import DFXSplitComponent
 
 _dynamic_imports = {
     "DFXMultiplyComponent": "multiply",
     "MiniLMEmbeddingsComponent": "embeddings",
     "DFXExportEmbeddingsDataComponent": "export_embeddings",
+    "DFXMergeComponent": "merge",
+    "DFXSplitComponent": "split",
 }
 
 __all__ = [
     "DFXMultiplyComponent",
     "MiniLMEmbeddingsComponent",
     "DFXExportEmbeddingsDataComponent",
+    "DFXMergeComponent",
+    "DFXSplitComponent",
 ]
 
 

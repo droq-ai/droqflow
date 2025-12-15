@@ -4,10 +4,12 @@ app/langflow-data/
 ./artifacts/
 app/artifacts/
 __pycache__/
+scripts/evonet/
 design/
 prototypes-v2/
 langflow-data/
 docs/
+signals.json
 example-droqflow.json
 .cursor/
 .vscode/

@@ -1,3 +1,4 @@
+import copy
 import json
 from typing import Any
 
@@ -15,19 +16,20 @@ def convert_to_message(v) -> Message:
         v: Input to convert (Message, Data, DataFrame, dict, or str)
 
     Returns:
-        Message: Converted Message object
+        Message: Converted Message object with full data preserved (no truncation)
     """
     if isinstance(v, Message):
         print(f"[TypeConvert] Input already Message: {v}", flush=True)
         return v
     if isinstance(v, Data):
-        payload = v.data.copy()
+        # Use deep copy to ensure all nested data is preserved without truncation
+        payload = copy.deepcopy(v.data)
         text_value = v.get_text() or ""
         if ((not text_value) or text_value == v.default_value) and payload:
-            import json
-
-            text_value = json.dumps(payload, ensure_ascii=False)
-        print(f"[TypeConvert] Converting Data to Message: {payload} -> {text_value}", flush=True)
+            # Create full JSON representation without truncation
+            text_value = json.dumps(payload, ensure_ascii=False, indent=None)
+        print(f"[TypeConvert] Converting Data to Message: payload keys={list(payload.keys()) if isinstance(payload, dict) else 'N/A'}, text_length={len(text_value) if text_value else 0}", flush=True)
+        # Ensure full data is preserved in both text and data fields
         return Message(text=text_value, data=payload)
     if isinstance(v, DataFrame):
         print(f"[TypeConvert] Converting DataFrame to Message: {v.to_dict()}", flush=True)

@@ -1167,7 +1167,7 @@ class Component(CustomComponent):
             raise RuntimeError(error_msg) from e
 
     async def _execute_via_executor_api(
-        self, method_name: str, is_async: bool, timeout: int = 30
+        self, method_name: str, is_async: bool, timeout: int = 30, output_name: str | None = None
     ) -> Any:
         """Execute component method via executor node API.
 
@@ -1201,11 +1201,23 @@ class Component(CustomComponent):
         # Serialize component state
         component_state = self._serialize_for_executor()
         
+        # Use output_name parameter if provided, otherwise fall back to _current_output
+        # This ensures the output name is correctly passed to the executor
+        final_output_name = output_name or getattr(self, "_current_output", None)
+        
+        # Add _current_output to config as backup (for components that might check config)
+        if final_output_name:
+            if "config" not in component_state:
+                component_state["config"] = {}
+            component_state["config"]["_current_output"] = final_output_name
+            logger.info(f"[EXECUTOR] Including _current_output='{final_output_name}' in config")
+        
         # Generate unique message ID for this execution (before sending to executor)
         # This allows us to track and match the exact message when consuming from NATS
         message_id = str(uuid_module.uuid4())
         
         # Prepare request payload
+        # Include output name if available (for dynamic outputs)
         payload = {
             "component_state": component_state,
             "method_name": method_name,
@@ -1213,6 +1225,9 @@ class Component(CustomComponent):
             "timeout": timeout,
             "message_id": message_id,  # Send message_id to executor so it can use it when publishing
         }
+        if final_output_name:
+            payload["output_name"] = final_output_name
+            logger.info(f"[EXECUTOR] Including output_name='{final_output_name}' in payload")
 
         # Call executor API (use timeout + small buffer for HTTP overhead)
         async with httpx.AsyncClient(timeout=timeout + 5) as client:
@@ -2136,6 +2151,9 @@ class Component(CustomComponent):
             msg = f'Output "{output.name}" does not have a method defined.'
             raise ValueError(msg)
 
+        # Set _current_output before calling the method (needed for dynamic outputs)
+        self._current_output = output.name
+
         method = getattr(self, output.method)
         is_async = inspect.iscoroutinefunction(method)
 
@@ -2239,8 +2257,12 @@ class Component(CustomComponent):
             else:
                 timeout_seconds = 10  # Default 10 seconds
             
+            # Pass output name explicitly to ensure it's available on executor
             result = await self._execute_via_executor_api(
-                method_name=output.method, is_async=is_async, timeout=timeout_seconds
+                method_name=output.method, 
+                is_async=is_async, 
+                timeout=timeout_seconds,
+                output_name=output.name  # Pass output name explicitly
             )
             # Local execution commented out - all components execute via executor
             # result = await method() if is_async else await asyncio.to_thread(method)

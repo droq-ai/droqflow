@@ -897,7 +897,7 @@ export const COLOR_OPTIONS = {
 };
 
 export const maxSizeFilesInBytes = 10 * 1024 * 1024; // 10MB in bytes
-export const MAX_TEXT_LENGTH = 99999;
+export const MAX_TEXT_LENGTH = 10000000; // 10MB limit - effectively unlimited
 
 export const SEARCH_TABS = ["All", "Flows", "Components"];
 export const PAGINATION_SIZE = 12;

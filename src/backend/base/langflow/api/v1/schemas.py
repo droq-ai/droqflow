@@ -284,6 +284,23 @@ class ResultDataResponse(BaseModel):
         """
         return serialize(v, max_length=get_max_text_length(), max_items=get_max_items_length())
 
+    @field_serializer("message")
+    @classmethod
+    def serialize_message(cls, v):
+        """Serializes the message field with special handling for Message objects to preserve full data.
+        
+        Message objects are serialized without truncation to preserve all data and text fields.
+        """
+        try:
+            from lfx.schema.message import Message
+            if isinstance(v, Message):
+                # Preserve full Message without truncation
+                return serialize(v, max_length=None, max_items=None)
+        except ImportError:
+            pass
+        # For non-Message objects or if import fails, use normal serialization
+        return serialize(v, max_length=get_max_text_length(), max_items=get_max_items_length())
+
     @model_serializer(mode="plain")
     def serialize_model(self) -> dict:
         """Serialize the entire model into a dictionary with truncation applied to large fields.
@@ -296,7 +313,7 @@ class ResultDataResponse(BaseModel):
             "results": self.serialize_results(self.results),
             "outputs": serialize(self.outputs, max_length=get_max_text_length(), max_items=get_max_items_length()),
             "logs": serialize(self.logs, max_length=get_max_text_length(), max_items=get_max_items_length()),
-            "message": serialize(self.message, max_length=get_max_text_length(), max_items=get_max_items_length()),
+            "message": self.serialize_message(self.message),
             "artifacts": serialize(self.artifacts, max_length=get_max_text_length(), max_items=get_max_items_length()),
             "timedelta": self.timedelta,
             "duration": self.duration,
