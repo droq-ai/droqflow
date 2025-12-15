@@ -1,0 +1,291 @@
+services:
+  # NATS Server
+  nats:
+    image: nats:latest
+    container_name: droq-nats
+    ports:
+      - "4222:4222"  # Client connections
+      - "8222:8222"  # HTTP monitoring
+      - "6222:6222"  # Cluster routing
+    command: ["-c", "/etc/nats/nats.conf"]
+    volumes:
+      - nats-data:/data
+      - ./docker/nats.conf:/etc/nats/nats.conf:ro
+    networks:
+      - droq-network
+    healthcheck:
+      test: ["CMD", "/nats-server", "--version"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16
+    container_name: droqflow-postgres
+    environment:
+      POSTGRES_USER: langflow
+      POSTGRES_PASSWORD: langflow
+      POSTGRES_DB: langflow
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+  # Droq Stream Service (initializes NATS stream with correct subject patterns)
+  stream-service:
+    image: droqai/droq-stream-service:latest
+    container_name: droq-stream-service
+    ports:
+      - "8001:8001"
+    environment:
+      - SERVICE_NAME=droq-stream-service
+      - LOG_LEVEL=INFO
+      - NATS_URL=nats://nats:4222
+      - STREAM_NAME=droq-stream
+      - HOST=0.0.0.0
+      - PORT=8001
+    depends_on:
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+  # Droq Registry Service
+  registry:
+    image: droqai/droq-node-registry:latest
+    container_name: droq-registry-service
+    ports:
+      - "8002:8002"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8002
+      - LOG_LEVEL=info
+      - LANGFLOW_EXECUTOR_NODE_URL=http://lfx-runtime-executor:8000
+    volumes:
+      - ../droq-node-registry/assets:/app/assets:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+  # DFX Hugging Face Models Node
+  dfx-hf-models-node:
+    image: droqai/dfx-hf-models-node:latest
+    container_name: dfx-hf-models-node
+    ports:
+      - "8006:8006"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8006
+      - NATS_URL=nats://nats:4222
+      - STREAM_NAME=droq-stream
+    depends_on:
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8006/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+  # LFX Runtime Executor Node
+  lfx-runtime-executor:
+    image: droqai/lfx-runtime-executor-node:latest
+    container_name: lfx-runtime-executor-node
+    ports:
+      - "8000:8000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - NATS_URL=nats://nats:4222
+      - STREAM_NAME=droq-stream
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - QDRANT_GRPC_PORT=6334
+      - LANGFLOW_EXECUTOR_NODE_URL=http://lfx-runtime-executor:8000
+    depends_on:
+      nats:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+  # LFX Tool Executor Node
+  lfx-tool-executor:
+    image: droqai/lfx-tool-executor-node:latest
+    container_name: lfx-tool-executor-node
+    ports:
+      - "8005:8005"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8005
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - QDRANT_GRPC_PORT=6334
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8005/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+  # DFX Math Executor Node
+  dfx-math-executor:
+    image: droqai/dfx-math-executor-node:latest
+    container_name: dfx-math-executor-node
+    ports:
+      - "8003:8003"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8003
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8003/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+  # Qdrant Vector Database
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: droq-qdrant
+    ports:
+      - "6333:6333"  # HTTP API
+      - "6334:6334"  # gRPC
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/localhost/6333' || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+  # DroqFlow Backend
+  backend:
+    build:
+      context: .
+      dockerfile: docker/dev.backend.Dockerfile
+      args:
+        - GITHUB_TOKEN=${GITHUB_TOKEN}
+    container_name: droqflow-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      stream-service:
+        condition: service_started
+      registry:
+        condition: service_healthy
+      lfx-runtime-executor:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    ports:
+      - "7860:7860"
+    environment:
+      - LANGFLOW_DATABASE_URL=postgresql://langflow:langflow@postgres:5432/langflow
+      - LANGFLOW_SKIP_AUTH_AUTO_LOGIN=true
+      - LANGFLOW_CONFIG_DIR=/app/langflow-data
+      - LANGFLOW_LOG_LEVEL=debug
+      - LANGFLOW_PRETTY_LOGS=true
+      - LANGFLOW_EXECUTOR_NODE_URL=http://lfx-runtime-executor:8000
+      - LFX_DEV=1
+      - DROQ_REGISTRY_URL=http://registry:8002
+      - REGISTRY_SERVICE_URL=http://registry:8002
+      - NATS_URL=nats://nats:4222
+      - STREAM_NAME=droq-stream
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - QDRANT_GRPC_PORT=6334
+    volumes:
+      - langflow-data:/app/langflow-data
+      # Mount source code for development (optional, for hot reload)
+      - ./src:/app/src
+      - ./start-backend-local.sh:/app/start-backend-local.sh:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7860/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+  # DroqFlow Frontend
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/dev.frontend.Dockerfile
+    container_name: droqflow-frontend
+    depends_on:
+      - backend
+    ports:
+      - "4000:4000"
+    environment:
+      - VITE_API_URL=http://localhost:7860
+      - BACKEND_URL=http://backend:7860
+    volumes:
+      # Mount source code for development (optional, for hot reload)
+      - ./src/frontend:/app/src/frontend
+      - ./start-frontend-local.sh:/app/start-frontend-local.sh:ro
+    networks:
+      - droq-network
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+    driver: local
+  langflow-data:
+    driver: local
+  nats-data:
+    driver: local
+  qdrant-data:
+    driver: local
+
+networks:
+  droq-network:
+    driver: bridge
+    name: droq-network
+
