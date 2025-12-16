@@ -78,7 +78,8 @@ EXECUTOR_METADATA_CACHE: dict[str, dict[str, Any] | None] = {}
 
 
 def _get_registry_service_url() -> str:
-    return os.getenv("REGISTRY_SERVICE_URL", "http://localhost:8002")
+    return os.getenv("REGISTRY_SERVICE_URL", "http://localhost:8002"
+                                             "")
 
 
 def get_local_node_id() -> str:
@@ -747,7 +748,7 @@ class Component(CustomComponent):
         component_class_name = component_class.__name__
         component_module = component_class.__module__
         
-        # If module is lfx.custom.validate or similar, try to find the real module
+    # If module is lfx.custom.validate or similar, try to find the real module
         if component_module in ("lfx.custom.validate", "lfx.custom.custom_component.component"):
             # Use inspect to get the actual file where the class is defined
             try:

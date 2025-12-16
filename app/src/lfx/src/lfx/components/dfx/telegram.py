@@ -54,8 +54,8 @@ class DFXTelegramComponent(Component):
             name="parse_mode",
             display_name="Parse Mode",
             info="Formatting mode for the message.",
-            options=["None", "HTML", "MarkdownV2"],
-            value="None",
+            options=["Text", "HTML", "MarkdownV2"],
+            value="Text",
             required=False,
         ),
         BoolInput(
@@ -128,8 +128,8 @@ class DFXTelegramComponent(Component):
             # Truncate message to Telegram's limit
             message_text = message_text[:4096]
 
-        # Convert parse_mode "None" to None for API
-        parse_mode_for_api = None if parse_mode == "None" else parse_mode
+        # Convert parse_mode "Text" to None for API
+        parse_mode_for_api = None if parse_mode == "Text" else parse_mode
 
         return Data(
             data={
