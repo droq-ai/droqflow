@@ -63,6 +63,8 @@ export function useGetFlowJobStatus(
       refetchInterval: refetchInterval as any,
       refetchOnWindowFocus: false,
       refetchOnMount: true,
+      // Don't use stale data - always fetch fresh when enabled
+      staleTime: 0,
     }
   );
 }

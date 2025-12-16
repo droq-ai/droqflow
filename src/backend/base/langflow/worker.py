@@ -27,8 +27,11 @@ except Exception as e:
     traceback.print_exc(file=sys.stderr)
     # Don't exit - let worker start with other tasks
 
-# Re-export for compatibility with celery CLI commands
+# Re-export celery_app for compatibility with celery CLI commands
 # This allows: celery -A langflow.worker.celery_app worker
+# The celery_app is imported from core.celery_app, and we need to make it available here
+from langflow.core.celery_app import celery_app  # noqa: F401
+
 __all__ = ["celery_app"]
 
 if TYPE_CHECKING:

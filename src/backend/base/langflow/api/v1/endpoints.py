@@ -1227,11 +1227,16 @@ async def get_flow_job_status(
         )
     
     # Get the most recent execution for this flow
-    # Only return active jobs (PENDING, RUNNING) or very recent completed/failed jobs (last 5 minutes)
+    # Priority: Active jobs > Recent completed/failed jobs (within last 24 hours for display)
+    # This allows users to see component statuses even after page refresh
     from sqlmodel import select, desc, and_, or_
+    from sqlalchemy import case
     from datetime import timedelta
+    from sqlalchemy.sql import case as sql_case
     
-    # Only show jobs that are active or completed/failed in the last 5 minutes
+    # Show active jobs or completed/failed jobs within last 24 hours
+    # This ensures component statuses are available on page refresh
+    twenty_four_hours_ago = datetime.now(timezone.utc) - timedelta(hours=24)
     five_minutes_ago = datetime.now(timezone.utc) - timedelta(minutes=5)
     
     stmt = (
@@ -1240,12 +1245,13 @@ async def get_flow_job_status(
             and_(
                 WorkflowExecutionTable.flow_id == flow_uuid,
                 or_(
-                    # Active jobs
+                    # Active jobs (always return these)
                     WorkflowExecutionTable.status.in_(["PENDING", "RUNNING"]),
-                    # Recent completed/failed jobs (within last 5 minutes)
+                    # Recent completed/failed jobs (within last 24 hours for display)
+                    # This allows showing component statuses on page refresh
                     and_(
                         WorkflowExecutionTable.status.in_(["COMPLETED", "FAILED", "CANCELLED"]),
-                        WorkflowExecutionTable.completed_at >= five_minutes_ago
+                        WorkflowExecutionTable.completed_at >= twenty_four_hours_ago
                     ),
                     # Jobs that started recently but don't have completed_at yet
                     and_(
@@ -1255,7 +1261,18 @@ async def get_flow_job_status(
                 )
             )
         )
-        .order_by(desc(WorkflowExecutionTable.started_at))
+        .order_by(
+            # Prioritize: PENDING > RUNNING > recent completed/failed
+            # This ensures new runs are returned immediately
+            desc(
+                sql_case(
+                    (WorkflowExecutionTable.status == "PENDING", 3),
+                    (WorkflowExecutionTable.status == "RUNNING", 2),
+                    else_=1
+                )
+            ),
+            desc(WorkflowExecutionTable.started_at)
+        )
         .limit(1)
     )
     result = await session.exec(stmt)

@@ -113,7 +113,7 @@ export default function FlowBuildingComponent() {
   return (
     <AnimatePresence mode="wait">
       {(isBuilding || buildInfo?.error || buildInfo?.success) && !dismissed && (
-        <div className="absolute bottom-2 left-1/2 z-50 w-[530px] -translate-x-1/2">
+        <div className="absolute bottom-20 left-1/2 z-50 w-[530px] -translate-x-1/2">
           <motion.div
             initial="hidden"
             animate="visible"
@@ -248,7 +248,7 @@ export default function FlowBuildingComponent() {
                         <Markdown
                           linkTarget="_blank"
                           remarkPlugins={[remarkGfm]}
-                          className="my-1.5 align-text-top truncate-doubleline"
+                          className="my-1.5 max-h-48 overflow-y-auto break-words text-xs"
                           components={{
                             a: ({ node, ...props }) => (
                               <a
@@ -262,9 +262,9 @@ export default function FlowBuildingComponent() {
                             ),
                             p({ node, ...props }) {
                               return (
-                                <span className="inline-block w-fit max-w-full align-text-top truncate-doubleline">
+                                <p className="break-words whitespace-pre-wrap">
                                   {props.children}
-                                </span>
+                                </p>
                               );
                             },
                           }}

@@ -73,6 +73,8 @@ def execute_workflow_job(
     
     database_service = get_db_service()
     execution_record: WorkflowExecutionTable | None = None
+    flow = None  # Initialize flow variable so it's available in exception handler
+    user = None  # Initialize user variable so it's available in exception handler
     
     try:
         # Update job status to RUNNING
@@ -153,6 +155,18 @@ def execute_workflow_job(
         
         input_request = SimplifiedAPIRequest(**input_request_data_with_session)
         
+        # Add execution context to context_data so graph can report component status
+        # This allows build_vertex to report component execution status to the backend
+        execution_context = {
+            "execution_id": job_id,
+            "run_id": run_id,
+            "is_background_job": True,
+        }
+        if context_data:
+            context_data.update(execution_context)
+        else:
+            context_data = execution_context
+        
         # Execute workflow using EXACT same function as HTTP endpoint
         # This ensures identical execution path
         # Lazy import to avoid circular dependency
@@ -178,7 +192,8 @@ def execute_workflow_job(
                 f"error={str(exec_error)}, traceback:\n{error_traceback}"
             )
             # Re-raise to be caught by outer exception handler
-            raise
+            # Pass the exception object so outer handler can access it
+            raise exec_error
         
         logger.info(f"[JOB] Workflow execution finished (no exceptions): job_id={job_id}, run_id={run_id}")
         
@@ -227,12 +242,171 @@ def execute_workflow_job(
     except Exception as e:
         # Update execution record with error
         import traceback
-        error_msg = str(e)
         error_traceback = traceback.format_exc()
+        # Use the full error message from the exception, not just the type
+        # If the exception has args, use the first arg (usually the message)
+        # Otherwise fall back to str(e) or the traceback
+        if hasattr(e, 'args') and e.args and len(e.args) > 0:
+            error_msg = str(e.args[0]) if isinstance(e.args[0], str) else str(e)
+        else:
+            error_msg = str(e)
+        
+        # If error_msg is just the exception type (like 'langflow.jobs.execute_workflow'),
+        # try to extract more details from the traceback
+        if len(error_msg) < 50 and error_traceback:
+            # Look for more detailed error messages in the traceback
+            # Common patterns: "ValueError: ...", "Error building Component ...", etc.
+            import re
+            traceback_lines = error_traceback.split('\n')
+            for line in traceback_lines:
+                # Look for lines with actual error messages (not just file paths)
+                if ':' in line and not line.strip().startswith('File') and not line.strip().startswith('Traceback'):
+                    # Extract the error message part
+                    match = re.search(r':\s*(.+)', line)
+                    if match:
+                        potential_msg = match.group(1).strip()
+                        if len(potential_msg) > len(error_msg) and len(potential_msg) < 500:
+                            error_msg = potential_msg
+                            break
+        
         logger.error(
             f"[JOB] Workflow execution failed: job_id={job_id}, run_id={run_id}, "
             f"error={error_msg}, traceback:\n{error_traceback}"
         )
+        
+        # Try to save component statuses for components that were initialized but not executed
+        # This ensures we have some record of what was attempted, even if execution failed early
+        # CRITICAL: This code MUST run to save component statuses even when workflow fails early
+        # or when component status reporting during execution fails
+        try:
+            from langflow.api.v1.component_status import update_component_status_sync
+            # Try to extract component information from error message
+            # Error format is typically: "Error building Component <ComponentName>:" or "Error building Component <ComponentName>"
+            import re
+            
+            logger.info(f"[JOB] Attempting to extract component statuses from error message for execution: {job_id}")
+            logger.info(f"[JOB] Error message (first 500 chars): {error_msg[:500]}")
+            
+            # CRITICAL: Also check if we already have component statuses saved
+            # If components reported status during execution, we don't need to extract from error
+            # But if NO component statuses were saved, we MUST extract from error message
+            async def check_existing_statuses():
+                async with database_service.with_session() as session:
+                    from sqlmodel import select
+                    from langflow.services.database.models.component_execution.model import ComponentExecutionStatusTable
+                    result = await session.exec(
+                        select(ComponentExecutionStatusTable).where(
+                            ComponentExecutionStatusTable.execution_id == job_id
+                        )
+                    )
+                    existing = result.all()
+                    return len(existing)
+            
+            existing_count = async_to_sync(check_existing_statuses)()
+            logger.info(f"[JOB] Found {existing_count} existing component statuses for execution: {job_id}")
+            
+            # If we already have component statuses, we don't need to extract from error
+            # But we should still try to extract in case some components failed before reporting
+            if existing_count > 0:
+                logger.info(f"[JOB] Component statuses already exist ({existing_count}), but will still try to extract additional failed components from error message")
+            
+            # Find ALL component names mentioned in the error message
+            # Pattern matches: "Component <Name>" or "Component<Name>" or "building Component <Name>"
+            component_patterns = [
+                r"Component\s+(\w+)",  # "Component Qdrant"
+                r"building\s+Component\s+(\w+)",  # "building Component Qdrant"
+                r"Error\s+building\s+Component\s+(\w+)",  # "Error building Component Qdrant"
+            ]
+            
+            failed_components = set()
+            for pattern in component_patterns:
+                matches = re.findall(pattern, error_msg, re.IGNORECASE)
+                if matches:
+                    logger.debug(f"[JOB] Pattern '{pattern}' matched: {matches}")
+                failed_components.update(matches)
+            
+            # Also try to find component names from common error patterns
+            # Look for patterns like "QdrantVectorStoreComponent", "AgentComponent", etc.
+            component_type_pattern = r"(\w+Component)\b"
+            type_matches = re.findall(component_type_pattern, error_msg)
+            if type_matches:
+                logger.debug(f"[JOB] Component type pattern matched: {type_matches}")
+            failed_components.update(type_matches)
+            
+            logger.info(f"[JOB] Extracted {len(failed_components)} unique component names from error: {failed_components}")
+            
+            if failed_components:
+                logger.info(f"[JOB] Found {len(failed_components)} failed components in error message: {failed_components}")
+                
+                # Try to map component names to vertex IDs using flow.data structure
+                # flow.data contains the graph nodes with their IDs and types
+                vertex_id_map = {}
+                try:
+                    if flow and hasattr(flow, 'data') and flow.data:
+                        flow_data = flow.data if isinstance(flow.data, dict) else {}
+                        nodes = flow_data.get('nodes', []) or []
+                        
+                        for node in nodes:
+                            node_id = node.get('id', '')
+                            node_type = node.get('type', '')
+                            node_data = node.get('data', {})
+                            node_display_name = node_data.get('node', {}).get('display_name', '') if isinstance(node_data, dict) else ''
+                            
+                            # Map by component type (e.g., "QdrantVectorStoreComponent")
+                            if node_type:
+                                # Remove "Component" suffix for matching
+                                type_base = node_type.replace('Component', '')
+                                vertex_id_map[node_type] = node_id
+                                vertex_id_map[type_base] = node_id
+                            
+                            # Map by display name
+                            if node_display_name:
+                                vertex_id_map[node_display_name] = node_id
+                            
+                            # Also map by node ID itself
+                            vertex_id_map[node_id] = node_id
+                            
+                        logger.debug(f"[JOB] Built vertex ID map with {len(vertex_id_map)} entries")
+                except Exception as map_err:
+                    logger.warning(f"[JOB] Could not build vertex ID map from flow data: {map_err}")
+                
+                # Save component status for each failed component
+                saved_count = 0
+                for component_name in failed_components:
+                    try:
+                        # Try to find matching vertex_id, otherwise use component_name as ID
+                        # First try exact match, then try partial match
+                        vertex_id = None
+                        if component_name in vertex_id_map:
+                            vertex_id = vertex_id_map[component_name]
+                        else:
+                            # Try partial matching (e.g., "Qdrant" matches "QdrantVectorStoreComponent")
+                            for key, vid in vertex_id_map.items():
+                                if component_name.lower() in key.lower() or key.lower() in component_name.lower():
+                                    vertex_id = vid
+                                    break
+                        
+                        # If still no match, use component_name as vertex_id (fallback)
+                        if not vertex_id:
+                            vertex_id = component_name
+                        
+                        logger.info(f"[JOB] Saving component status: component_name={component_name}, vertex_id={vertex_id}")
+                        update_component_status_sync(
+                            execution_id=job_id,
+                            run_id=run_id,
+                            component_id=vertex_id,
+                            status="FAILED",
+                            component_name=component_name,
+                            component_type=component_name if component_name.endswith("Component") else None,
+                            error_message=error_msg[:1000],
+                        )
+                        saved_count += 1
+                    except Exception as status_err:
+                        logger.warning(f"[JOB] Failed to save component status for {component_name}: {status_err}")
+                
+                logger.info(f"[JOB] Saved component statuses for {saved_count}/{len(failed_components)} failed components")
+        except Exception as status_save_err:
+            logger.warning(f"[JOB] Failed to save component statuses during error handling: {status_save_err}")
         
         async def update_error():
             async with database_service.with_session() as session:

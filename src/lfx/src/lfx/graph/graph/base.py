@@ -1634,13 +1634,131 @@ class Graph:
                         should_build = True
 
             if should_build:
-                await vertex.build(
-                    user_id=user_id,
-                    inputs=inputs_dict,
-                    fallback_to_env_vars=fallback_to_env_vars,
-                    files=files,
-                    event_manager=event_manager,
-                )
+                # Report component status: RUNNING
+                # Check if this is a background job execution
+                # Access context from graph (stored as _context dotdict)
+                # dotdict is a subclass of dict, so we can convert it directly
+                execution_context = {}
+                if hasattr(self, "_context") and self._context:
+                    try:
+                        # dotdict is a dict subclass, so dict() conversion should work
+                        execution_context = dict(self._context)
+                        logger.debug(f"[BUILD_VERTEX] Context accessed: is_background_job={execution_context.get('is_background_job')}, execution_id={execution_context.get('execution_id')}, run_id={execution_context.get('run_id')}")
+                    except Exception as ctx_error:
+                        logger.warning(f"[BUILD_VERTEX] Failed to access context: {ctx_error}")
+                        # Fallback: access attributes directly
+                        execution_context = {
+                            "execution_id": getattr(self._context, "execution_id", None),
+                            "run_id": getattr(self._context, "run_id", None),
+                            "is_background_job": getattr(self._context, "is_background_job", False),
+                        }
+                
+                if execution_context.get("is_background_job"):
+                    logger.info(f"[BUILD_VERTEX] Background job detected for vertex {vertex_id}, will report component status")
+                    execution_id = execution_context.get("execution_id")
+                    run_id = execution_context.get("run_id")
+                    if execution_id and run_id:
+                        try:
+                            # Import here to avoid circular dependency
+                            from langflow.api.v1.component_status import update_component_status_sync
+                            
+                            # Get component info
+                            component_name = getattr(vertex, "display_name", None) or vertex.id
+                            component_type = getattr(vertex, "vertex_type", None)
+                            
+                            # Report component is starting
+                            update_component_status_sync(
+                                execution_id=execution_id,
+                                run_id=run_id,
+                                component_id=vertex_id,
+                                status="RUNNING",
+                                component_name=component_name,
+                                component_type=component_type,
+                            )
+                        except Exception as status_error:
+                            # Don't fail execution if status reporting fails
+                            logger.warning(f"Failed to report component status: {status_error}", exc_info=True)
+                
+                try:
+                    await vertex.build(
+                        user_id=user_id,
+                        inputs=inputs_dict,
+                        fallback_to_env_vars=fallback_to_env_vars,
+                        files=files,
+                        event_manager=event_manager,
+                    )
+                    
+                    # Report component status: COMPLETED
+                    # Re-access context (same logic as above)
+                    if hasattr(self, "_context") and self._context:
+                        try:
+                            execution_context = dict(self._context) if hasattr(self._context, "keys") else {}
+                        except Exception:
+                            execution_context = {
+                                "execution_id": getattr(self._context, "execution_id", None),
+                                "run_id": getattr(self._context, "run_id", None),
+                                "is_background_job": getattr(self._context, "is_background_job", False),
+                            }
+                    
+                    if execution_context.get("is_background_job"):
+                        execution_id = execution_context.get("execution_id")
+                        run_id = execution_context.get("run_id")
+                        if execution_id and run_id:
+                            try:
+                                from langflow.api.v1.component_status import update_component_status_sync
+                                
+                                component_name = getattr(vertex, "display_name", None) or vertex.id
+                                component_type = getattr(vertex, "vertex_type", None)
+                                
+                                # Report component completed successfully
+                                update_component_status_sync(
+                                    execution_id=execution_id,
+                                    run_id=run_id,
+                                    component_id=vertex_id,
+                                    status="COMPLETED",
+                                    component_name=component_name,
+                                    component_type=component_type,
+                                )
+                            except Exception as status_error:
+                                logger.warning(f"Failed to report component completion: {status_error}", exc_info=True)
+                except Exception as build_error:
+                    # Report component status: FAILED
+                    # Re-access context (same logic as above)
+                    if hasattr(self, "_context") and self._context:
+                        try:
+                            execution_context = dict(self._context) if hasattr(self._context, "keys") else {}
+                        except Exception:
+                            execution_context = {
+                                "execution_id": getattr(self._context, "execution_id", None),
+                                "run_id": getattr(self._context, "run_id", None),
+                                "is_background_job": getattr(self._context, "is_background_job", False),
+                            }
+                    
+                    if execution_context.get("is_background_job"):
+                        execution_id = execution_context.get("execution_id")
+                        run_id = execution_context.get("run_id")
+                        if execution_id and run_id:
+                            try:
+                                from langflow.api.v1.component_status import update_component_status_sync
+                                
+                                component_name = getattr(vertex, "display_name", None) or vertex.id
+                                component_type = getattr(vertex, "vertex_type", None)
+                                error_msg = str(build_error)[:1000]  # Limit error message length
+                                
+                                # Report component failed
+                                update_component_status_sync(
+                                    execution_id=execution_id,
+                                    run_id=run_id,
+                                    component_id=vertex_id,
+                                    status="FAILED",
+                                    component_name=component_name,
+                                    component_type=component_type,
+                                    error_message=error_msg,
+                                )
+                            except Exception as status_error:
+                                logger.warning(f"Failed to report component failure: {status_error}", exc_info=True)
+                    # Re-raise the build error
+                    raise
                 if set_cache is not None:
                     vertex_dict = {
                         "built": vertex.built,

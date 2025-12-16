@@ -34,32 +34,19 @@ export default function RunBackgroundButton() {
     refetchInterval: (data) => {
       // Poll every 2 seconds if running or pending, otherwise don't poll
       const shouldPoll = data?.status === "RUNNING" || data?.status === "PENDING";
-      if (shouldPoll) {
-        console.log("[RunBackgroundButton] Polling status:", data?.status, "job_id:", data?.job_id);
-      }
       return shouldPoll ? 2000 : false;
     },
   });
 
-  // Debug logging - only log when status changes or when running
-  useEffect(() => {
-    if (jobStatus) {
-      console.log("[RunBackgroundButton] Job status:", {
-        status: jobStatus.status,
-        job_id: jobStatus.job_id,
-        run_id: jobStatus.run_id,
-        progress: jobStatus.progress,
-      });
-    }
-  }, [jobStatus?.status, jobStatus?.job_id, jobStatus?.run_id]);
-
   const runMutation = useRunWorkflowMutation({
     onSuccess: (data) => {
-      // Immediately refetch status to get the job_id and status
+      // Immediately invalidate and refetch status to get the new job_id and status
+      // This ensures we get the new execution, not the old cached one
       // Use a small delay to ensure the backend has created the execution record
       setTimeout(() => {
+        // Invalidate the query cache to force a fresh fetch
         refetchStatus();
-      }, 300);
+      }, 500);
     },
     onError: (error: any) => {
       setErrorData({
@@ -88,6 +75,11 @@ export default function RunBackgroundButton() {
 
   const handleRun = () => {
     if (!flowId) return;
+    
+    // Clear any previous buildInfo/error modal when starting a new run
+    const setBuildInfo = useFlowStore.getState().setBuildInfo;
+    setBuildInfo(null);
+    
     runMutation.mutate({
       flow_id: flowId,
       run_in_background: true,
