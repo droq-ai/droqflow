@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo, useRef } from "react";
-import { Panel } from "@xyflow/react";
 import ForwardedIconComponent from "@/components/common/genericIconComponent";
 import { Button } from "@/components/ui/button";
 import DeploymentLogsModal from "@/modals/deploymentLogsModal";
@@ -17,6 +16,7 @@ import { useGetWorkflowErrors } from "@/controllers/API/queries/monitor/use-get-
 import { useGetFlowJobStatus } from "@/controllers/API/queries/jobs/use-get-flow-job-status";
 import { useSidebar } from "@/components/ui/sidebar";
 import { useWorkflowLifecycleStore } from "@/stores/workflowLifecycleStore";
+import RuntimeAnalysisModal from "./components/RuntimeAnalysisModal";
 
 type DrawerType = "deployment" | "runtime" | "errors" | null;
 
@@ -31,6 +31,8 @@ export default function DroqLogsDrawer() {
   const { showStopModal, showCleanModal, openDrawer, shouldAnimate, setOpenDrawer, setShouldAnimate } = useWorkflowLifecycleStore();
   const runtimeDrawerRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
+  const [selectedOutputForAnalysis, setSelectedOutputForAnalysis] = useState<any>(null);
+  const [isAnalysisModalOpen, setIsAnalysisModalOpen] = useState(false);
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -603,11 +605,31 @@ export default function DroqLogsDrawer() {
                             <span className="text-muted-foreground">({output.sender})</span>
                           )}
                         </div>
-                        {output.timestamp && (
-                          <span className="text-muted-foreground">
-                            {new Date(output.timestamp).toLocaleString()}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => {
+                              // Close/minimize the runtime drawer to show the full analysis popup
+                              setOpenDrawer(null);
+                              setShouldAnimate(true);
+                              // Small delay to allow drawer to close before opening modal
+                              setTimeout(() => {
+                                setSelectedOutputForAnalysis(output);
+                                setIsAnalysisModalOpen(true);
+                              }, 300);
+                            }}
+                          >
+                            <ForwardedIconComponent name="Sparkles" className="h-3 w-3 mr-1" />
+                            Analyse with AI
+                          </Button>
+                          {output.timestamp && (
+                            <span className="text-muted-foreground">
+                              {new Date(output.timestamp).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {/* Component Result Data - Priority display for structured data */}
@@ -926,6 +948,17 @@ export default function DroqLogsDrawer() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Runtime Analysis Modal */}
+      {isAnalysisModalOpen && selectedOutputForAnalysis && (
+        <RuntimeAnalysisModal
+          open={isAnalysisModalOpen}
+          setOpen={setIsAnalysisModalOpen}
+          runtimeOutput={selectedOutputForAnalysis}
+          workflowName={currentFlow?.name || ""}
+          workflowId={currentFlowId || ""}
+        />
       )}
     </>
   );

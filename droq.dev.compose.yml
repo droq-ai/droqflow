@@ -263,6 +263,9 @@ services:
       # Celery configuration
       - LANGFLOW_REDIS_HOST=redis
       - LANGFLOW_REDIS_PORT=6379
+      # OpenAI configuration
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
     volumes:
       - langflow-data:/app/langflow-data
       # Mount source code for development (optional, for hot reload)
@@ -319,6 +322,9 @@ services:
       - C_FORCE_ROOT=true
       # PYTHONPATH ensures imports work: backend code is at /app/src/backend/base/langflow
       - PYTHONPATH=/app/src/backend/base:/app/src:${PYTHONPATH}
+      # OpenAI configuration
+      - OPENAI_API_KEY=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
+      - OPENAI_MODEL=gpt-4o-mini
     volumes:
       - langflow-data:/app/langflow-data
       # Mount source code so worker can import all backend modules

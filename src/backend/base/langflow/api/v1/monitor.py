@@ -1,9 +1,11 @@
+import json
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi_pagination import Page, Params
 from fastapi_pagination.ext.sqlmodel import apaginate
+from pydantic import BaseModel
 from sqlalchemy import delete
 from sqlmodel import col, select
 
@@ -551,3 +553,228 @@ async def get_workflow_errors(
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+# Schema for workflow analysis request
+class WorkflowAnalysisRequest(BaseModel):
+    workflow_metadata: dict[str, Any]
+    selected_outputs: list[dict[str, Any]]
+    errors: list[dict[str, Any]]
+    user_query: str
+
+
+# Schema for workflow analysis response
+class WorkflowAnalysisResponse(BaseModel):
+    analysis: str
+
+
+@router.post("/analyze", dependencies=[Depends(get_current_active_user)])
+async def analyze_workflow(
+    request: Annotated[WorkflowAnalysisRequest, Body()],
+    current_user: Annotated[User, Depends(get_current_active_user)],
+) -> WorkflowAnalysisResponse:
+    """
+    Analyze workflow execution results and errors using OpenAI.
+    
+    Args:
+        request: Analysis request containing workflow metadata, outputs, errors, and user query
+        current_user: Current authenticated user
+        
+    Returns:
+        Analysis response with AI-generated insights
+    """
+    try:
+        import os
+        from openai import OpenAI
+        
+        # Get OpenAI API key from environment
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise HTTPException(
+                status_code=500,
+                detail="OpenAI API key not configured. Please set OPENAI_API_KEY environment variable."
+            )
+        
+        # Get OpenAI model from environment, default to gpt-4o-mini
+        model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+        
+        # Initialize OpenAI client
+        client = OpenAI(api_key=api_key)
+        
+        # Build the analysis prompt
+        has_outputs = len(request.selected_outputs) > 0
+        has_errors = len(request.errors) > 0
+        
+        # Truncate large outputs to prevent context length issues
+        # Limit each output to max 1000 characters and keep only essential fields
+        def truncate_output(output: dict) -> dict:
+            """Truncate output data to reduce token count."""
+            truncated = {
+                "component_id": output.get("component_id", ""),
+                "timestamp": output.get("timestamp", ""),
+            }
+            
+            # Truncate formatted_data if it's too long (limit to 1000 chars)
+            formatted_data = output.get("formatted_data", "")
+            if formatted_data and len(formatted_data) > 1000:
+                truncated["formatted_data"] = formatted_data[:1000] + "... [truncated - too large]"
+            else:
+                truncated["formatted_data"] = formatted_data
+            
+            # Include text if available and not too long (limit to 300 chars)
+            text = output.get("text", "")
+            if text and len(text) <= 300:
+                truncated["text"] = text
+            elif text:
+                truncated["text"] = text[:300] + "... [truncated]"
+            
+            return truncated
+        
+        # Truncate outputs (limit to first 5 to reduce size significantly)
+        truncated_outputs = [truncate_output(out) for out in request.selected_outputs[:5]]
+        
+        # Process errors with full details (limit to first 15 for better coverage)
+        processed_errors = []
+        for error in request.errors[:15]:
+            error_entry = {
+                "component_id": error.get("component_id", "Unknown"),
+                "component_name": error.get("component_name", error.get("component_id", "Unknown")),
+                "component_type": error.get("component_type", "Unknown"),
+                "error_type": error.get("error_type", "Unknown"),
+                "error_message": error.get("error_message", "No error message provided"),
+                "error_details": error.get("error_details", {}),
+                "retry_count": error.get("retry_count", 0),
+                "timestamp": error.get("created_at", error.get("timestamp", "Unknown")),
+                "stream_topic": error.get("stream_topic", None),
+            }
+            processed_errors.append(error_entry)
+        
+        # Enhanced system prompt with error analysis focus
+        if has_errors:
+            system_prompt = """You are an expert workflow analysis assistant specializing in debugging and error resolution. 
+Your role is to:
+1. Thoroughly analyze workflow execution errors with complete attention to ALL error details
+2. Identify root causes by examining error messages, error types, error details, component context, and execution flow
+3. Trace error propagation through the workflow to understand cascading failures
+4. Provide specific, actionable solutions with step-by-step fixes
+5. Consider component relationships, data flow, and retry patterns when diagnosing issues
+
+When analyzing errors, pay special attention to:
+- Error messages and error types (these indicate the nature of the failure)
+- Error details (often contain stack traces, exception information, or specific failure points)
+- Component context (which component failed, its type, and its position in the workflow)
+- Retry counts (indicates if the system attempted automatic recovery)
+- Execution order (errors in early components may cause cascading failures)
+
+Be thorough, specific, and prioritize actionable solutions over general advice."""
+        else:
+            system_prompt = """You are an expert workflow analysis assistant. Your role is to analyze workflow execution results, 
+identify issues, and provide actionable solutions. Be thorough, specific, and focus on practical recommendations."""
+        
+        # Build component summary (limit to first 30 components to reduce token count)
+        components_summary = []
+        for idx, comp in enumerate(request.workflow_metadata.get('components', [])[:30]):
+            comp_summary = f"{idx + 1}. **{comp.get('name', 'Unknown')}** ({comp.get('type', 'Unknown')})"
+            if comp.get('description'):
+                desc = comp.get('description', '')[:100]  # Limit description length to 100 chars
+                comp_summary += f"\n     - Description: {desc}"
+            components_summary.append(comp_summary)
+        
+        # Limit edges to first 50
+        edges_summary = [f"{idx + 1}. {edge.get('from', 'Unknown')} → {edge.get('to', 'Unknown')}" 
+                        for idx, edge in enumerate(request.workflow_metadata.get('edges', [])[:50])]
+        
+        # Build detailed error section when errors are present
+        error_analysis_section = ""
+        if has_errors:
+            error_details_list = []
+            for idx, error in enumerate(processed_errors, 1):
+                error_details_list.append(f"""
+**Error #{idx}:**
+- **Component:** {error['component_name']} (ID: {error['component_id']}, Type: {error['component_type']})
+- **Error Type:** {error['error_type']}
+- **Error Message:** {error['error_message']}
+- **Retry Count:** {error['retry_count']}
+- **Timestamp:** {error['timestamp']}
+{f"- **Stream Topic:** {error['stream_topic']}" if error.get('stream_topic') else ""}
+- **Error Details:** {json.dumps(error['error_details'], indent=2) if error['error_details'] else 'No additional details provided'}
+""")
+            
+            error_analysis_section = f"""
+**⚠️ CRITICAL: WORKFLOW ERRORS DETECTED ⚠️**
+
+The workflow execution encountered {len(request.errors)} error(s). Below are ALL error details that must be thoroughly analyzed:
+
+{''.join(error_details_list)}
+
+**Error Analysis Requirements:**
+1. Examine each error's message, type, and details carefully
+2. Identify which components failed and why
+3. Determine if errors are related (cascading failures) or independent
+4. Check if retry attempts were made and why they may have failed
+5. Trace the execution flow to understand error propagation
+6. Consider component dependencies and data flow issues
+"""
+        
+        user_prompt = f"""**User Query:** {request.user_query}
+
+**Context for Analysis:**
+
+**Workflow Structure and Execution Order:**
+The workflow "{request.workflow_metadata.get('name', 'Unknown')}" consists of {request.workflow_metadata.get('componentCount', 0)} components executed in the following order:
+
+{chr(10).join(components_summary)}
+{f'{chr(10)}[Note: Showing first 30 components. Total: {request.workflow_metadata.get("componentCount", 0)}]' if request.workflow_metadata.get('componentCount', 0) > 30 else ''}
+
+**Component Execution Flow:**
+{chr(10).join(edges_summary)}
+{f'{chr(10)}[Note: Showing first 50 edges. Total: {len(request.workflow_metadata.get("edges", []))}]' if len(request.workflow_metadata.get('edges', [])) > 50 else ''}
+
+{f'**Current Run Outputs (showing first 5, truncated for size):**{chr(10)}```json{chr(10)}{json.dumps(truncated_outputs, indent=2)}{chr(10)}```' if has_outputs else '**Current Run Status:** This run has no outputs available.'}
+{f'{chr(10)}[Note: Showing first 5 outputs. Total: {len(request.selected_outputs)}]' if has_outputs and len(request.selected_outputs) > 5 else ''}
+
+{error_analysis_section if has_errors else ''}
+{f'{chr(10)}[Note: Showing first 15 errors with full details. Total: {len(request.errors)}]' if has_errors and len(request.errors) > 15 else ''}
+
+**Analysis Request:**
+Based on the workflow structure, component execution order{f', and the detailed error information above' if has_errors else ''}, please:
+
+1. Analyze what the workflow is designed to do based on the component order and connections
+2. {f'**CRITICAL:** Thoroughly analyze ALL errors provided above. For each error:' if has_errors else 'Explain why there might be no outputs for this run'}
+   {f'   - Identify the root cause by examining the error message, error type, and ALL error details' if has_errors else ''}
+   {f'   - Explain why the component failed (check error_details for stack traces, exception info, or specific failure points)' if has_errors else ''}
+   {f'   - Determine if this error caused cascading failures in downstream components' if has_errors else ''}
+   {f'   - Assess if retry attempts were appropriate and why they may have failed' if has_errors else ''}
+3. Suggest what outputs should be expected at each stage
+4. Provide specific, actionable solutions to fix any issues:
+   {f'   - For each error, provide concrete steps to resolve it' if has_errors else ''}
+   {f'   - Include code fixes, configuration changes, or workflow modifications as needed' if has_errors else ''}
+   {f'   - Address both immediate fixes and preventive measures' if has_errors else ''}
+5. Suggest optimizations or improvements to the workflow structure
+
+{f'**IMPORTANT:** Pay special attention to error_details in each error - they often contain critical debugging information like stack traces, exception types, or specific failure points that are essential for root cause analysis.' if has_errors else ''}
+
+Please be thorough and provide concrete, actionable solutions."""
+        
+        # Call OpenAI API
+        response = client.chat.completions.create(
+            model=model,  # Use model from environment variable
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            temperature=0.7,
+            max_tokens=2000,
+        )
+        
+        analysis = response.choices[0].message.content
+        
+        return WorkflowAnalysisResponse(analysis=analysis)
+        
+    except ImportError:
+        raise HTTPException(
+            status_code=500,
+            detail="OpenAI library not installed. Please install it with: pip install openai"
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error analyzing workflow: {str(e)}") from e
