@@ -9,6 +9,10 @@ from .message import MessageTable
 from .transactions import TransactionTable
 from .user import User
 from .variable import Variable
+from .workflow_execution import WorkflowExecutionTable
+from .component_execution import ComponentExecutionStatusTable
+from .runtime_output import RuntimeOutputTable
+from .workflow_error import WorkflowErrorTable
 
 __all__ = [
     "ApiKey",
@@ -22,4 +26,8 @@ __all__ = [
     "TransactionTable",
     "User",
     "Variable",
+    "WorkflowExecutionTable",
+    "ComponentExecutionStatusTable",
+    "RuntimeOutputTable",
+    "WorkflowErrorTable",
 ]

@@ -925,7 +925,7 @@ export const DEFAULT_PLACEHOLDER = "Type something...";
 export const DEFAULT_TOOLSET_PLACEHOLDER = "Used as a tool";
 
 export const SAVE_API_KEY_ALERT = "API key saved successfully";
-export const PLAYGROUND_BUTTON_NAME = "Playground";
+export const PLAYGROUND_BUTTON_NAME = "Play";
 export const POLLING_MESSAGES = {
   ENDPOINT_NOT_AVAILABLE: "Endpoint not available",
   STREAMING_NOT_SUPPORTED: "Streaming not supported",
@@ -981,13 +981,15 @@ export const DEFAULT_POLLING_INTERVAL = 5000;
 export const DEFAULT_TIMEOUT = 30000;
 export const DEFAULT_FILE_PICKER_TIMEOUT = 60000;
 export const TELEGRAM_URL = "https://t.me/droqai";
-export const DISCORD_URL = "https://discord.com/invite/EqksyE2EX9";
+export const DISCORD_URL = "https://discord.com/invite/FqksyE2EX9";
 export const GITHUB_URL = "https://github.com/droq-ai";
-export const TWITTER_URL = "https://x.com/langflow_ai";
-export const DOCS_URL = "https://docs.langflow.org";
+export const GITHUB_OWNER = "droq-ai";
+export const GITHUB_REPO = "droqflow";
+export const TWITTER_URL = "https://x.com/droq_ai";
+export const DOCS_URL = "https://docs.droq.ai";
 export const DATASTAX_DOCS_URL =
-  "https://docs.datastax.com/en/langflow/index.html";
-export const DESKTOP_URL = "https://www.langflow.org/desktop";
-export const BUG_REPORT_URL = "https://github.com/langflow-ai/langflow/issues";
+  "https://docs.datastax.com/en/droq/index.html";
+export const DESKTOP_URL = "https://www.droq.ai/desktop";
+export const BUG_REPORT_URL = "https://github.com/droq-ai/droqflow/issues";
 
 export const UUID_PARSING_ERROR = "uuid_parsing";

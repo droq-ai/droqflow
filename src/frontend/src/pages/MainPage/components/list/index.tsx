@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import ForwardedIconComponent from "@/components/common/genericIconComponent";
 import useDragStart from "@/components/core/cardComponent/hooks/use-on-drag-start";
+import { useGetFlowJobStatus } from "@/controllers/API/queries/jobs/use-get-flow-job-status";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -103,6 +104,45 @@ const ListComponent = ({
     getIcon().then(setIcon);
   }, [getIcon]);
 
+  // Get workflow job status for status display
+  const { data: jobStatus } = useGetFlowJobStatus(
+    flowData.id,
+    {
+      enabled: !flowData.is_component,
+      refetchInterval: (data) => {
+        // Poll every 2 seconds if running, otherwise don't poll
+        return data?.status === "RUNNING" ? 2000 : false;
+      },
+    }
+  );
+
+  const getStatusDisplay = () => {
+    if (flowData.is_component || !jobStatus?.status) return null;
+    
+    const status = jobStatus.status;
+    const statusConfig = {
+      RUNNING: { label: "Running", color: "text-green-500" },
+      COMPLETED: { label: "Completed", color: "text-blue-500" },
+      FAILED: { label: "Failed", color: "text-red-500" },
+      PENDING: { label: "Pending", color: "text-yellow-500" },
+      CANCELLED: { label: "Cancelled", color: "text-gray-500" },
+      STOPPED: { label: "Stopped", color: "text-gray-500" },
+    };
+    
+    const config = statusConfig[status as keyof typeof statusConfig];
+    if (!config) return null;
+    
+    return (
+      <div className={`flex items-center gap-1 text-xs ${config.color}`}>
+        <ForwardedIconComponent
+          name={status === "RUNNING" ? "Loader2" : "Circle"}
+          className={`h-3 w-3 ${status === "RUNNING" ? "animate-spin" : ""}`}
+        />
+        <span>{config.label}</span>
+      </div>
+    );
+  };
+
   return (
     <>
       <Card
@@ -178,6 +218,7 @@ const ListComponent = ({
         </div>
 
         <div className="ml-5 flex items-center gap-2">
+          {getStatusDisplay()}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button

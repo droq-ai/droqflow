@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import orjson
 import sqlalchemy as sa
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, Request, UploadFile, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from lfx.custom.custom_component.component import Component
@@ -49,10 +49,14 @@ from langflow.services.cache.utils import save_uploaded_file
 from langflow.services.database.models.flow.model import Flow, FlowRead
 from langflow.services.database.models.flow.utils import get_all_webhook_components_in_flow
 from langflow.services.database.models.user.model import User, UserRead
+from langflow.services.database.models.workflow_execution.model import WorkflowExecutionTable
 from langflow.services.deps import get_session_service, get_settings_service, get_telemetry_service
 from langflow.services.telemetry.schema import RunPayload
 from langflow.utils.compression import compress_response
 from langflow.utils.version import get_version_info
+from celery.result import AsyncResult
+from langflow.core.celery_app import celery_app
+from datetime import datetime, timezone
 
 if TYPE_CHECKING:
     from langflow.events.event_manager import EventManager
@@ -353,6 +357,8 @@ async def simplified_run_flow(
     flow: Annotated[FlowRead | None, Depends(get_flow_by_id_or_endpoint_name)],
     input_request: SimplifiedAPIRequest | None = None,
     stream: bool = False,
+    run_in_background: bool = Query(False),  # NEW: Enable background execution via Celery
+    retry_enabled: bool = Query(False),  # NEW: Enable automatic retry on failure
     api_key_user: Annotated[UserRead, Depends(api_key_security)],
     context: dict | None = None,
     http_request: Request,
@@ -415,6 +421,56 @@ async def simplified_run_flow(
             context["request_variables"] = request_variables
 
     start_time = time.perf_counter()
+
+    # Handle background execution via Celery
+    if run_in_background:
+        from langflow.api.v1.jobs import execute_workflow_job
+        from langflow.services.deps import get_db_service
+        
+        run_id = str(uuid4())
+        database_service = get_db_service()
+        
+        # Prepare context_data with retry settings
+        if context is None:
+            context = {}
+        context["retry_enabled"] = retry_enabled
+        context["retry_count"] = 0
+        context["max_retries"] = 1000  # Default max retries
+        
+        # Enqueue Celery job first to get job_id
+        job = execute_workflow_job.delay(
+            flow_id=str(flow.id),
+            user_id=str(api_key_user.id),
+            input_request_data=input_request.model_dump() if input_request else {},
+            context_data=context,
+            run_id=run_id,
+            job_id="",  # Will be set by job itself
+        )
+        
+        job_id = job.id
+        
+        # Create execution record with job_id
+        async with database_service.with_session() as session:
+            execution = WorkflowExecutionTable(
+                execution_id=job_id,
+                task_id=job_id,
+                run_id=run_id,
+                flow_id=flow.id,
+                user_id=api_key_user.id,
+                status="PENDING",
+                input_data=input_request.model_dump() if input_request else {},
+            )
+            session.add(execution)
+            await session.commit()
+        
+        return {
+            "job_id": job_id,
+            "run_id": run_id,
+            "status": "PENDING",
+            "message": "Workflow execution started in background",
+            "status_url": f"/api/v1/jobs/{job_id}/status",
+            "cancel_url": f"/api/v1/jobs/{job_id}/cancel",
+        }
 
     if stream:
         asyncio_queue: asyncio.Queue = asyncio.Queue()
@@ -978,3 +1034,337 @@ async def get_config() -> ConfigResponse:
 
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# Job Management Endpoints
+@router.get("/jobs/{job_id}/status")
+async def get_job_status(
+    job_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    session: DbSession,
+) -> dict:
+    """Get the status of a background workflow job.
+    
+    Args:
+        job_id: The Celery job/task ID
+        session: Database session
+        current_user: Current authenticated user
+        
+    Returns:
+        dict containing:
+        - job_id: The job identifier
+        - status: Job status (PENDING, RUNNING, COMPLETED, FAILED, CANCELLED)
+        - run_id: Workflow run identifier
+        - progress: Execution progress (0.0 to 1.0)
+        - started_at: When the job started
+        - completed_at: When the job completed (if applicable)
+        - error_message: Error message if failed
+        - output_data: Output data if completed
+        
+    Raises:
+        HTTPException: 404 if job not found, 403 if user doesn't have access
+    """
+    # Get execution record from database
+    execution = await session.get(WorkflowExecutionTable, job_id)
+    
+    if not execution:
+        # Try to get from Celery if not in database
+        celery_result = AsyncResult(job_id, app=celery_app)
+        if celery_result.state == "PENDING":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Job {job_id} not found"
+            )
+        # Return Celery state if not in database
+        return {
+            "job_id": job_id,
+            "status": celery_result.state,
+            "run_id": None,
+            "progress": 0.0,
+            "started_at": None,
+            "completed_at": None,
+            "error_message": str(celery_result.info) if celery_result.failed() else None,
+            "output_data": celery_result.result if celery_result.successful() else None,
+        }
+    
+    # Check user access
+    if current_user and execution.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have access to this job"
+        )
+    
+    # Get Celery result for additional info
+    celery_result = AsyncResult(job_id, app=celery_app)
+    celery_state = celery_result.state
+    
+    # Sync status with Celery if needed
+    if execution.status != celery_state:
+        if celery_state in ("SUCCESS", "COMPLETED"):
+            execution.status = "COMPLETED"
+        elif celery_state == "FAILURE":
+            execution.status = "FAILED"
+            if celery_result.info:
+                execution.error_message = str(celery_result.info)
+        elif celery_state == "REVOKED":
+            execution.status = "CANCELLED"
+        await session.commit()
+    
+    return {
+        "job_id": job_id,
+        "status": execution.status,
+        "run_id": execution.run_id,
+        "progress": execution.progress,
+        "started_at": execution.started_at.isoformat() if execution.started_at else None,
+        "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
+        "error_message": execution.error_message,
+        "output_data": execution.output_data,
+    }
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job(
+    job_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    session: DbSession,
+) -> dict:
+    """Cancel a running background workflow job.
+    
+    Args:
+        job_id: The Celery job/task ID
+        session: Database session
+        current_user: Current authenticated user
+        
+    Returns:
+        dict containing:
+        - job_id: The job identifier
+        - status: Updated job status
+        - message: Confirmation message
+        
+    Raises:
+        HTTPException: 404 if job not found, 403 if user doesn't have access, 400 if already completed
+    """
+    # Get execution record
+    execution = await session.get(WorkflowExecutionTable, job_id)
+    
+    if not execution:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job {job_id} not found"
+        )
+    
+    # Check user access
+    if current_user and execution.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have access to this job"
+        )
+    
+    # Check if already completed
+    if execution.status in ("COMPLETED", "FAILED", "CANCELLED"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job {job_id} is already {execution.status.lower()}"
+        )
+    
+    # Revoke Celery task
+    celery_app.control.revoke(job_id, terminate=True)
+    
+    # Update database
+    execution.status = "CANCELLED"
+    execution.error_message = "Job cancelled by user"
+    execution.completed_at = datetime.now(timezone.utc)
+    await session.commit()
+    
+    logger.info(f"[JOB] Job cancelled: job_id={job_id}, user_id={current_user.id if current_user else None}")
+    
+    return {
+        "job_id": job_id,
+        "status": "CANCELLED",
+        "message": f"Job {job_id} has been cancelled",
+    }
+
+
+@router.get("/flows/{flow_id}/job-status")
+async def get_flow_job_status(
+    flow_id: str,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    session: DbSession,
+) -> dict:
+    """Get the status of the most recent background workflow job for a flow.
+    
+    Args:
+        flow_id: The flow ID
+        session: Database session
+        current_user: Current authenticated user
+        
+    Returns:
+        dict containing:
+        - job_id: The job identifier (if exists)
+        - status: Job status (PENDING, RUNNING, COMPLETED, FAILED, CANCELLED) or None if no job
+        - run_id: Workflow run identifier
+        - progress: Execution progress (0.0 to 1.0)
+        - started_at: When the job started
+        - completed_at: When the job completed (if applicable)
+        - error_message: Error message if failed
+        
+    Raises:
+        HTTPException: 403 if user doesn't have access to the flow
+    """
+    # Validate flow_id and check user access to flow
+    try:
+        flow_uuid = UUID(flow_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid flow_id: {flow_id}"
+        )
+    
+    # Check if user has access to the flow
+    flow = await session.get(Flow, flow_uuid)
+    if not flow:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Flow {flow_id} not found"
+        )
+    
+    if current_user and flow.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have access to this flow"
+        )
+    
+    # Get the most recent execution for this flow
+    # Priority: Active jobs > Recent completed/failed jobs (within last 24 hours for display)
+    # This allows users to see component statuses even after page refresh
+    from sqlmodel import select, desc, and_, or_
+    from sqlalchemy import case
+    from datetime import timedelta
+    from sqlalchemy.sql import case as sql_case
+    
+    # Show active jobs or completed/failed jobs within last 24 hours
+    # This ensures component statuses are available on page refresh
+    twenty_four_hours_ago = datetime.now(timezone.utc) - timedelta(hours=24)
+    five_minutes_ago = datetime.now(timezone.utc) - timedelta(minutes=5)
+    
+    stmt = (
+        select(WorkflowExecutionTable)
+        .where(
+            and_(
+                WorkflowExecutionTable.flow_id == flow_uuid,
+                or_(
+                    # Active jobs (always return these)
+                    WorkflowExecutionTable.status.in_(["PENDING", "RUNNING"]),
+                    # Recent completed/failed jobs (within last 24 hours for display)
+                    # This allows showing component statuses on page refresh
+                    and_(
+                        WorkflowExecutionTable.status.in_(["COMPLETED", "FAILED", "CANCELLED"]),
+                        WorkflowExecutionTable.completed_at >= twenty_four_hours_ago
+                    ),
+                    # Jobs that started recently but don't have completed_at yet
+                    and_(
+                        WorkflowExecutionTable.started_at >= five_minutes_ago,
+                        WorkflowExecutionTable.completed_at.is_(None)
+                    )
+                )
+            )
+        )
+        .order_by(
+            # Prioritize: PENDING > RUNNING > recent completed/failed
+            # This ensures new runs are returned immediately
+            desc(
+                sql_case(
+                    (WorkflowExecutionTable.status == "PENDING", 3),
+                    (WorkflowExecutionTable.status == "RUNNING", 2),
+                    else_=1
+                )
+            ),
+            desc(WorkflowExecutionTable.started_at)
+        )
+        .limit(1)
+    )
+    result = await session.exec(stmt)
+    execution = result.first()
+    
+    if not execution:
+        return {
+            "job_id": None,
+            "status": None,
+            "run_id": None,
+            "progress": 0.0,
+            "started_at": None,
+            "completed_at": None,
+            "error_message": None,
+        }
+    
+    # Check user access to execution
+    if current_user and execution.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have access to this job"
+        )
+    
+    # Priority: Database status is source of truth, but sync with Celery for terminal states
+    # The job itself updates the database when it starts (sets started_at and status to RUNNING)
+    # So if started_at is set, the job is RUNNING regardless of Celery state
+    
+    status_to_return = execution.status
+    needs_commit = False
+    
+    # If started_at is set, the job is RUNNING (job updates DB when it starts)
+    if execution.started_at and execution.status == "PENDING":
+        execution.status = "RUNNING"
+        status_to_return = "RUNNING"
+        needs_commit = True
+    
+    # Get Celery result for additional info (mainly for terminal states)
+    celery_result = AsyncResult(execution.execution_id, app=celery_app)
+    celery_state = celery_result.state
+    
+    # Sync terminal states from Celery (SUCCESS, FAILURE, REVOKED)
+    # But trust database for RUNNING state (job updates it when it starts)
+    if celery_state in ("SUCCESS", "COMPLETED"):
+        if execution.status != "COMPLETED":
+            execution.status = "COMPLETED"
+            if not execution.completed_at:
+                execution.completed_at = datetime.now(timezone.utc)
+            execution.progress = 1.0
+            status_to_return = "COMPLETED"
+            needs_commit = True
+    elif celery_state == "FAILURE":
+        if execution.status != "FAILED":
+            execution.status = "FAILED"
+            if celery_result.info:
+                execution.error_message = str(celery_result.info)
+            if not execution.completed_at:
+                execution.completed_at = datetime.now(timezone.utc)
+            status_to_return = "FAILED"
+            needs_commit = True
+    elif celery_state == "REVOKED":
+        if execution.status != "CANCELLED":
+            execution.status = "CANCELLED"
+            if not execution.completed_at:
+                execution.completed_at = datetime.now(timezone.utc)
+            status_to_return = "CANCELLED"
+            needs_commit = True
+    elif celery_state == "STARTED":
+        # Celery says started - ensure DB reflects this
+        if execution.status != "RUNNING":
+            execution.status = "RUNNING"
+            if not execution.started_at:
+                execution.started_at = datetime.now(timezone.utc)
+            status_to_return = "RUNNING"
+            needs_commit = True
+    
+    if needs_commit:
+        await session.commit()
+    
+    return {
+        "job_id": execution.execution_id,
+        "status": status_to_return,
+        "run_id": execution.run_id,
+        "progress": execution.progress,
+        "started_at": execution.started_at.isoformat() if execution.started_at else None,
+        "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
+        "error_message": execution.error_message,
+    }

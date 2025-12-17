@@ -1,5 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
-import { Panel } from "@xyflow/react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import ForwardedIconComponent from "@/components/common/genericIconComponent";
 import { Button } from "@/components/ui/button";
 import DeploymentLogsModal from "@/modals/deploymentLogsModal";
@@ -12,10 +11,14 @@ import { useDeploymentLogs } from "@/contexts/deploymentLogsContext";
 import { useGetDroqDeploymentLogs } from "@/controllers/API/queries/droq/use-get-droq-deployment-logs";
 import { useGetDroqWorkflowLogs } from "@/controllers/API/queries/droq/use-get-droq-workflow-logs";
 import { useGetDroqRuntimeLogs } from "@/controllers/API/queries/droq/use-get-droq-runtime-logs";
+import { useGetRuntimeOutput } from "@/controllers/API/queries/monitor/use-get-runtime-output";
+import { useGetWorkflowErrors } from "@/controllers/API/queries/monitor/use-get-workflow-errors";
+import { useGetFlowJobStatus } from "@/controllers/API/queries/jobs/use-get-flow-job-status";
 import { useSidebar } from "@/components/ui/sidebar";
 import { useWorkflowLifecycleStore } from "@/stores/workflowLifecycleStore";
+import RuntimeAnalysisModal from "./components/RuntimeAnalysisModal";
 
-type DrawerType = "deployment" | "runtime" | null;
+type DrawerType = "deployment" | "runtime" | "errors" | null;
 
 export default function DroqLogsDrawer() {
   const currentFlowId = useFlowsManagerStore((state) => state.currentFlowId);
@@ -26,6 +29,10 @@ export default function DroqLogsDrawer() {
   const [modalType, setModalType] = useState<DrawerType>(null);
   const { open: sidebarOpen, state: sidebarState } = useSidebar();
   const { showStopModal, showCleanModal, openDrawer, shouldAnimate, setOpenDrawer, setShouldAnimate } = useWorkflowLifecycleStore();
+  const runtimeDrawerRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
+  const [selectedOutputForAnalysis, setSelectedOutputForAnalysis] = useState<any>(null);
+  const [isAnalysisModalOpen, setIsAnalysisModalOpen] = useState(false);
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -73,13 +80,141 @@ export default function DroqLogsDrawer() {
     }
   }, [showStopModal, showCleanModal, openDrawer]);
 
+  // Handle click outside runtime drawer to minimize it
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      // Only handle clicks when runtime drawer is open
+      if (openDrawer !== "runtime") return;
+
+      const target = event.target as Node;
+      
+      // Check if click is outside both the drawer and the footer
+      const isOutsideDrawer = runtimeDrawerRef.current && !runtimeDrawerRef.current.contains(target);
+      const isOutsideFooter = footerRef.current && !footerRef.current.contains(target);
+      
+      // If click is outside both, close the drawer
+      if (isOutsideDrawer && isOutsideFooter) {
+        event.stopPropagation();
+        setOpenDrawer(null);
+        setShouldAnimate(true);
+      }
+    };
+
+    // Add event listener when runtime drawer is open
+    // Use capture phase to catch clicks before they bubble
+    if (openDrawer === "runtime") {
+      document.addEventListener("click", handleClickOutside, true);
+      // Also listen to mousedown as a fallback
+      document.addEventListener("mousedown", handleClickOutside, true);
+    }
+
+    return () => {
+      document.removeEventListener("click", handleClickOutside, true);
+      document.removeEventListener("mousedown", handleClickOutside, true);
+    };
+  }, [openDrawer, setOpenDrawer, setShouldAnimate]);
+
   // ALWAYS show buttons - let users access logs even if deployment doesn't exist yet
   // Always show both buttons for better UX (users can access logs anytime)
   const workflowStatus = statusData?.workflow_status;
   const showDeploymentButton = true; // Always show deployment logs button
   const showRuntimeButton = true; // Always show runtime logs button
+  const showErrorsButton = true; // Always show errors button
 
-  // Get runtime logs for runtime drawer (from running pods/agents)
+  // Get current job status to determine the active run_id (session_id)
+  const { data: jobStatus } = useGetFlowJobStatus(
+    currentFlowId,
+    {
+      enabled: !!currentFlowId && openDrawer === "runtime",
+      refetchInterval: openDrawer === "runtime" ? 3000 : false,
+    }
+  );
+  
+  // Use the current run_id from job status as session_id to filter runtime output
+  // This ensures we only show messages from the current execution, not old ones
+  const currentSessionId = jobStatus?.run_id || null;
+  
+  // Get runtime output data (component results from NATS stream)
+  // Filter by current session_id to show only messages from the current run
+  const shouldFetchRuntimeOutput = openDrawer === "runtime" && !!currentFlowId;
+  const {
+    data: runtimeOutputData,
+    isLoading: isLoadingRuntimeOutput,
+    isFetching: isFetchingRuntimeOutput,
+    error: runtimeOutputError,
+  } = useGetRuntimeOutput(
+    currentFlowId,
+    currentSessionId, // Filter by current run's session_id
+    {
+      enabled: shouldFetchRuntimeOutput,
+      refetchInterval: shouldFetchRuntimeOutput ? 3000 : false, // Poll every 3s when open
+    }
+  );
+
+  // Limit runtime output to most recent 100 items to prevent frontend performance issues
+  // Sort by timestamp (newest first) and keep only the latest 100
+  const limitedRuntimeOutput = useMemo(() => {
+    if (!runtimeOutputData?.outputs) return null;
+    
+    const MAX_RUNTIME_LOGS = 100;
+    const sortedOutputs = [...runtimeOutputData.outputs].sort((a, b) => {
+      const timeA = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+      const timeB = b.timestamp ? new Date(b.timestamp).getTime() : 0;
+      return timeB - timeA; // Descending order (newest first)
+    });
+    
+    // Keep only the most recent 100 items
+    const limited = sortedOutputs.slice(0, MAX_RUNTIME_LOGS);
+    
+    return {
+      ...runtimeOutputData,
+      outputs: limited,
+      count: limited.length,
+      totalCount: runtimeOutputData.outputs.length, // Keep track of total for display
+    };
+  }, [runtimeOutputData]);
+
+  // Get workflow errors for analysis
+  // Always fetch errors count (even when drawer is closed) to show badge count
+  // But only fetch full details when drawer is open
+  const shouldFetchErrorsCount = !!currentFlowId; // Always fetch count
+  const shouldFetchErrorsDetails = (openDrawer as DrawerType) === "errors" && !!currentFlowId; // Fetch details only when open
+  
+  // Fetch all errors for this flow (for count badge) - no filtering
+  const {
+    data: errorsData,
+    isLoading: isLoadingErrors,
+    isFetching: isFetchingErrors,
+    error: errorsError,
+  } = useGetWorkflowErrors(
+    currentFlowId,
+    null, // Don't filter by run_id for count - show all errors for this flow
+    null, // Don't filter by execution_id for count - show all errors for this flow
+    {
+      enabled: shouldFetchErrorsCount, // Always enabled to get count
+      refetchInterval: shouldFetchErrorsDetails ? 5000 : 10000, // Poll every 5s when open, 10s when closed (for count)
+    }
+  );
+  
+  // When Errors drawer is open, fetch errors filtered by current run/execution
+  const {
+    data: errorsDataFiltered,
+    isLoading: isLoadingErrorsFiltered,
+    isFetching: isFetchingErrorsFiltered,
+  } = useGetWorkflowErrors(
+    currentFlowId,
+    currentSessionId, // Filter by current run's session_id when drawer is open
+    jobStatus?.job_id || null, // Filter by execution_id when drawer is open
+    {
+      enabled: shouldFetchErrorsDetails, // Only fetch when drawer is open
+      refetchInterval: shouldFetchErrorsDetails ? 5000 : false,
+    }
+  );
+  
+  // Use filtered data when drawer is open, otherwise use count-only data
+  const displayErrorsData = (openDrawer as DrawerType) === "errors" ? errorsDataFiltered : errorsData;
+
+  // Get runtime logs for runtime drawer (from running pods/agents) - keep for backward compatibility
   const shouldFetchRuntimeLogs = openDrawer === "runtime" && !!workflowName && !!userId && !!currentFlowId;
   const {
     data: runtimeLogsData,
@@ -94,8 +229,8 @@ export default function DroqLogsDrawer() {
       since: "30m",
     },
     {
-      enabled: shouldFetchRuntimeLogs,
-      refetchInterval: shouldFetchRuntimeLogs ? 5000 : false, // Poll every 5s when open
+      enabled: shouldFetchRuntimeLogs && false, // Disable old logs, focus on output data
+      refetchInterval: false,
     }
   );
   
@@ -204,6 +339,44 @@ export default function DroqLogsDrawer() {
   const handleCloseModal = () => {
     setIsModalOpen(false);
     setModalType(null);
+  };
+
+  // Helper to render streamed data in a readable, professional way
+  const formatStreamedData = (data: unknown): string => {
+    if (data == null) return "";
+
+    // If it's already an object/array, pretty-print it
+    if (typeof data === "object") {
+      try {
+        return JSON.stringify(data, null, 2);
+      } catch {
+        return String(data);
+      }
+    }
+
+    // For strings, try to detect and pretty-print JSON
+    if (typeof data === "string") {
+      const trimmed = data.trim();
+
+      // Heuristic: likely JSON if it starts/ends with {} or []
+      const looksLikeJson =
+        (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+        (trimmed.startsWith("[") && trimmed.endsWith("]"));
+
+      if (looksLikeJson) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          return JSON.stringify(parsed, null, 2);
+        } catch {
+          // Fall through to raw string if parsing fails
+        }
+      }
+
+      return data;
+    }
+
+    // Fallback for other primitive types
+    return String(data);
   };
 
   // Always show the component - never hide it
@@ -338,6 +511,7 @@ export default function DroqLogsDrawer() {
       {/* Runtime Drawer */}
       {openDrawer === "runtime" && (
         <div
+          ref={runtimeDrawerRef}
           className={`fixed bottom-8 right-0 z-[100] bg-background border-t border-l border-r border-border ${
             shouldAnimate ? "animate-in slide-in-from-bottom duration-300" : ""
           } ${
@@ -382,66 +556,151 @@ export default function DroqLogsDrawer() {
               </div>
             </div>
 
-            {/* Runtime Logs Content - Scrollable */}
+            {/* Runtime Output Content - Scrollable */}
             <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
-              {isLoadingRuntimeLogs && !runtimeLogsData ? (
+              {isLoadingRuntimeOutput && !limitedRuntimeOutput ? (
                 <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
                   <ForwardedIconComponent name="Loader2" className="h-8 w-8 mb-2 animate-spin opacity-50" />
-                  <p className="text-sm">Loading runtime logs...</p>
+                  <p className="text-sm">Loading runtime output...</p>
                 </div>
-              ) : runtimeLogsData && runtimeLogsData.logs && Object.keys(runtimeLogsData.logs).length > 0 ? (
-                Object.entries(runtimeLogsData.logs).map(([agentName, containers]) => {
-                  if (!containers || typeof containers !== 'object') {
-                    return null;
-                  }
-                  const containersMap = containers as Record<string, Array<{ timestamp: string; line: string; pod: string; container: string }>>;
-                  return (
-                    <div key={agentName} className="space-y-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground border-b pb-1">
-                        <ForwardedIconComponent name="Server" className="h-3 w-3" />
-                        <span>Agent: {agentName}</span>
-                      </div>
-                      {Object.entries(containersMap).map(([containerName, logs]) => (
-                        <div key={containerName} className="space-y-1">
-                          {containerName !== "main" && (
-                            <div className="text-xs font-medium text-muted-foreground ml-2">
-                              Container: {containerName}
-                            </div>
-                          )}
-                          <div className="bg-secondary/50 rounded-md p-2 font-mono text-xs space-y-1 max-h-[200px] overflow-y-auto">
-                            {logs && logs.length > 0 ? (
-                              logs.map((log, idx) => (
-                                <div key={idx} className="border-l-2 border-l-blue-500 pl-2">
-                                  <div className="flex items-center gap-2 mb-1">
-                                    <span className="text-xs text-muted-foreground">
-                                      {new Date(log.timestamp).toLocaleTimeString()}
-                                    </span>
-                                    <span className="text-xs text-muted-foreground">
-                                      {log.pod}
-                                    </span>
-                                  </div>
-                                  <div className="text-xs">{log.line}</div>
-                                </div>
-                              ))
-                            ) : (
-                              <div className="text-xs text-muted-foreground">No logs available</div>
-                            )}
-                          </div>
-                        </div>
-                      ))}
+              ) : limitedRuntimeOutput && limitedRuntimeOutput.outputs && limitedRuntimeOutput.outputs.length > 0 ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+                      <ForwardedIconComponent name="Database" className="h-4 w-4" />
+                      <span>
+                        Runtime Output ({limitedRuntimeOutput.count}
+                        {limitedRuntimeOutput.totalCount && limitedRuntimeOutput.totalCount > limitedRuntimeOutput.count 
+                          ? `/${limitedRuntimeOutput.totalCount}` 
+                          : ''} items)
+                        {limitedRuntimeOutput.totalCount && limitedRuntimeOutput.totalCount > limitedRuntimeOutput.count && (
+                          <span className="text-muted-foreground ml-1">(showing most recent)</span>
+                        )}
+                      </span>
+                      {isFetchingRuntimeOutput && (
+                        <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
+                      )}
                     </div>
-                  );
-                })
+                  </div>
+                  
+                  {limitedRuntimeOutput.outputs.map((output, idx) => (
+                    <div
+                      key={output.id || idx}
+                      className="bg-secondary/50 rounded-md p-3 border-l-2 border-l-primary space-y-2"
+                    >
+                      {/* Header */}
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2">
+                          {output.component_id && (
+                            <span className="font-semibold text-primary">
+                              Component: {output.component_id.length > 20 
+                                ? `${output.component_id.slice(0, 20)}...` 
+                                : output.component_id}
+                            </span>
+                          )}
+                          {output.sender_name && !output.component_id && (
+                            <span className="font-semibold text-primary">{output.sender_name}</span>
+                          )}
+                          {output.sender && (
+                            <span className="text-muted-foreground">({output.sender})</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => {
+                              // Close/minimize the runtime drawer to show the full analysis popup
+                              setOpenDrawer(null);
+                              setShouldAnimate(true);
+                              // Small delay to allow drawer to close before opening modal
+                              setTimeout(() => {
+                                setSelectedOutputForAnalysis(output);
+                                setIsAnalysisModalOpen(true);
+                              }, 300);
+                            }}
+                          >
+                            <ForwardedIconComponent name="Sparkles" className="h-3 w-3 mr-1" />
+                            Analyse with AI
+                          </Button>
+                          {output.timestamp && (
+                            <span className="text-muted-foreground">
+                              {new Date(output.timestamp).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Component Result Data - Priority display for structured data */}
+                      {output.data && (
+                        <div className="bg-background/50 rounded p-2">
+                          <div className="text-xs font-semibold text-muted-foreground mb-1">
+                            Streamed Data
+                          </div>
+                          <pre className="text-xs overflow-x-auto max-h-96 overflow-y-auto font-mono leading-relaxed">
+                            {formatStreamedData(output.data)}
+                          </pre>
+                        </div>
+                      )}
+                      
+                      {/* Text Output - Show if no structured data, or as additional info */}
+                      {output.text && (!output.data || (typeof output.data === 'object' && JSON.stringify(output.data) !== output.text)) && (
+                        <div className="text-sm whitespace-pre-wrap break-words bg-background/50 rounded p-2">
+                          {output.text}
+                        </div>
+                      )}
+                      
+                      {/* Show message if it has no text/data but has component_id (status messages) */}
+                      {!output.text && !output.data && !output.files?.length && output.component_id && (
+                        <div className="text-xs text-muted-foreground italic">
+                          Component execution message (no output data)
+                        </div>
+                      )}
+
+                      {/* Files */}
+                      {output.files && output.files.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {output.files.map((file, fileIdx) => (
+                            <div
+                              key={fileIdx}
+                              className="text-xs bg-background/50 rounded px-2 py-1 flex items-center gap-1"
+                            >
+                              <ForwardedIconComponent name="File" className="h-3 w-3" />
+                              <span>{file}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Session ID */}
+                      {output.session_id && (
+                        <div className="text-xs text-muted-foreground">
+                          Session: {output.session_id.slice(0, 8)}...
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               ) : (
                 <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
-                  <ForwardedIconComponent name="Terminal" className="h-8 w-8 mb-2 opacity-50" />
-                  <p className="text-sm">No runtime logs available</p>
+                  <ForwardedIconComponent name="Database" className="h-8 w-8 mb-2 opacity-50" />
+                  <p className="text-sm">No runtime output available</p>
                   <p className="text-xs mt-2 opacity-75">
-                    {!workflowName || !userId ? "Waiting for deployment..." : "Runtime logs will appear when workflow is running"}
+                    {!currentFlowId 
+                      ? "Select a workflow to view output" 
+                      : !currentSessionId
+                      ? "Start a workflow run to see streamed output"
+                      : "Runtime output will appear when components execute"}
                   </p>
-                  {runtimeLogsError && (
+                  {!currentSessionId && jobStatus && (
+                    <p className="text-xs mt-1 opacity-60">
+                      Current status: {jobStatus.status || "No active run"}
+                    </p>
+                  )}
+                  {runtimeOutputError && (
                     <div className="text-xs mt-2 text-destructive">
-                      Error: {runtimeLogsError instanceof Error ? runtimeLogsError.message : String(runtimeLogsError)}
+                      Error: {runtimeOutputError instanceof Error ? runtimeOutputError.message : String(runtimeOutputError)}
                     </div>
                   )}
                 </div>
@@ -453,6 +712,7 @@ export default function DroqLogsDrawer() {
 
       {/* Footer - VS Code Style */}
       <div
+        ref={footerRef}
         className={`fixed bottom-0 z-[30] bg-background border-t border-border dark:bg-background dark:border-border ${
           sidebarOpen && sidebarState === "expanded" ? "left-[17.5rem] right-0" : "left-0 right-0"
         }`}
@@ -492,9 +752,35 @@ export default function DroqLogsDrawer() {
               />
               Runtime
             </Button>
-            {isFetchingRuntimeLogs && (
+            {isFetchingRuntimeOutput && (
               <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
             )}
+            <div className="w-px h-4 bg-border dark:border-zinc-700 mx-1" />
+            <Button
+              variant="ghost"
+              size="sm"
+              className={`h-6 px-2 text-xs font-normal hover:bg-muted rounded-none ${
+                (openDrawer as DrawerType) === "errors" ? "bg-muted text-primary" : "text-muted-foreground"
+              }`}
+              onClick={() => setOpenDrawer((openDrawer as DrawerType) === "errors" ? null : ("errors" as any))}
+            >
+              <ForwardedIconComponent
+                name="AlertCircle"
+                className={`h-3 w-3 ${(openDrawer as DrawerType) === "errors" ? "text-primary" : "text-muted-foreground"}`}
+              />
+              Errors
+              {(() => {
+                // Show filtered count when drawer is open, total count when closed
+                const errorCount = (openDrawer as DrawerType) === "errors" && errorsDataFiltered
+                  ? errorsDataFiltered.count
+                  : errorsData?.count || 0;
+                return errorCount > 0 ? (
+                  <span className="ml-1 px-1.5 py-0.5 rounded-full bg-destructive/20 text-destructive text-[10px] font-semibold">
+                    {errorCount}
+                  </span>
+                ) : null;
+              })()}
+            </Button>
           </div>
 
           {/* Right side - Status indicators */}
@@ -524,6 +810,155 @@ export default function DroqLogsDrawer() {
         <FlowLogsModal>
           <button style={{ display: "none" }} />
         </FlowLogsModal>
+      )}
+
+      {/* Errors Drawer */}
+      {(openDrawer as DrawerType) === "errors" && (
+        <div
+          className={`fixed bottom-8 right-0 z-[100] bg-background border-t border-l border-r border-border ${
+            shouldAnimate ? "animate-in slide-in-from-bottom duration-300" : ""
+          } ${
+            sidebarOpen && sidebarState === "expanded" ? "left-[17.5rem]" : "left-0"
+          }`}
+          style={{
+            transition: "left 0.2s ease-linear",
+          }}
+        >
+          <div className="flex flex-col h-[50vh] max-h-[600px]">
+            {/* Header */}
+            <div className="flex items-center justify-between px-3 py-1 border-b border-border bg-muted/50">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold">Workflow Errors</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleExpand("errors")}
+                  className="flex items-center justify-center w-6 h-5 rounded-md hover:bg-accent transition-colors"
+                  aria-label="Expand errors"
+                >
+                  <ForwardedIconComponent name="Maximize2" className="h-4 w-4" />
+                </button>
+                <button
+                  onClick={() => {
+                    setOpenDrawer(null);
+                    setShouldAnimate(true);
+                  }}
+                  className="flex items-center justify-center w-6 h-5 rounded-md hover:bg-accent transition-colors"
+                  aria-label="Close errors"
+                >
+                  <ForwardedIconComponent name="X" className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Errors Content - Scrollable */}
+            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
+              {isLoadingErrorsFiltered && !displayErrorsData ? (
+                <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
+                  <ForwardedIconComponent name="Loader2" className="h-8 w-8 mb-2 animate-spin opacity-50" />
+                  <p className="text-sm">Loading errors...</p>
+                </div>
+              ) : displayErrorsData && displayErrorsData.errors && displayErrorsData.errors.length > 0 ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+                      <ForwardedIconComponent name="AlertCircle" className="h-4 w-4 text-destructive" />
+                      <span>Errors ({displayErrorsData.count} items)</span>
+                      {isFetchingErrorsFiltered && (
+                        <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
+                      )}
+                    </div>
+                  </div>
+                  
+                  {displayErrorsData.errors.map((error, idx) => (
+                    <div
+                      key={error.id || idx}
+                      className="bg-destructive/10 rounded-md p-3 border-l-2 border-l-destructive space-y-2"
+                    >
+                      {/* Header */}
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2">
+                          {error.component_name && (
+                            <span className="font-semibold text-destructive">
+                              Component: {error.component_name}
+                              {error.component_type && ` (${error.component_type})`}
+                            </span>
+                          )}
+                          {error.component_id && !error.component_name && (
+                            <span className="font-semibold text-destructive">
+                              Component: {error.component_id.length > 20 
+                                ? `${error.component_id.slice(0, 20)}...` 
+                                : error.component_id}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-muted-foreground">
+                          {error.created_at ? new Date(error.created_at).toLocaleString() : "Unknown time"}
+                        </span>
+                      </div>
+
+                      {/* Error Message */}
+                      <div className="text-sm text-foreground">
+                        <div className="font-semibold mb-1">Error:</div>
+                        <div className="bg-background rounded p-2 font-mono text-xs whitespace-pre-wrap break-words">
+                          {error.error_message}
+                        </div>
+                      </div>
+
+                      {/* Metadata */}
+                      <div className="text-xs text-muted-foreground space-y-1">
+                        {error.error_type && (
+                          <div><span className="font-semibold">Type:</span> {error.error_type}</div>
+                        )}
+                        {error.run_id && (
+                          <div><span className="font-semibold">Run ID:</span> {error.run_id}</div>
+                        )}
+                        {error.execution_id && (
+                          <div><span className="font-semibold">Execution ID:</span> {error.execution_id}</div>
+                        )}
+                        {error.stream_topic && (
+                          <div><span className="font-semibold">Stream Topic:</span> {error.stream_topic}</div>
+                        )}
+                        {error.retry_count > 0 && (
+                          <div><span className="font-semibold">Retry Count:</span> {error.retry_count}</div>
+                        )}
+                      </div>
+
+                      {/* Error Details (if available) */}
+                      {error.error_details && Object.keys(error.error_details).length > 0 && (
+                        <details className="text-xs">
+                          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+                            View Details
+                          </summary>
+                          <div className="mt-2 bg-background rounded p-2 font-mono text-xs whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
+                            {JSON.stringify(error.error_details, null, 2)}
+                          </div>
+                        </details>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
+                  <ForwardedIconComponent name="CheckCircle2" className="h-8 w-8 mb-2 opacity-50" />
+                  <p className="text-sm">No errors found</p>
+                  <p className="text-xs mt-1">Errors will appear here when workflow execution fails</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Runtime Analysis Modal */}
+      {isAnalysisModalOpen && selectedOutputForAnalysis && (
+        <RuntimeAnalysisModal
+          open={isAnalysisModalOpen}
+          setOpen={setIsAnalysisModalOpen}
+          runtimeOutput={selectedOutputForAnalysis}
+          workflowName={currentFlow?.name || ""}
+          workflowId={currentFlowId || ""}
+        />
       )}
     </>
   );

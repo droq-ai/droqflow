@@ -50,15 +50,18 @@ const VisuallyHidden = React.forwardRef<
 ));
 VisuallyHidden.displayName = "VisuallyHidden";
 
+interface DialogContentProps extends React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> {
+  hideTitle?: boolean;
+  closeButtonClassName?: string;
+  hideCloseButton?: boolean;
+}
+
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
-    hideTitle?: boolean;
-    closeButtonClassName?: string;
-  }
+  DialogContentProps
 >(
   (
-    { className, children, hideTitle = false, closeButtonClassName, ...props },
+    { className, children, hideTitle = false, closeButtonClassName, hideCloseButton = false, ...props },
     ref,
   ) => {
     // Check if DialogTitle is included in children
@@ -83,27 +86,29 @@ const DialogContent = React.forwardRef<
             </VisuallyHidden>
           )}
           {children}
-          <ShadTooltip
-            styleClasses="z-50"
-            content="Close"
-            side="bottom"
-            avoidCollisions
-          >
-            <DialogPrimitive.Close
-              className={cn(
-                "absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-sm ring-offset-background transition-opacity hover:bg-secondary-hover hover:text-accent-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground",
-                closeButtonClassName,
-              )}
+          {!hideCloseButton && (
+            <ShadTooltip
+              styleClasses="z-50"
+              content="Close"
+              side="bottom"
+              avoidCollisions
             >
-              <Cross2Icon className="h-[18px] w-[18px]" />
-              <span className="sr-only">Close</span>
-            </DialogPrimitive.Close>
-          </ShadTooltip>
+              <DialogPrimitive.Close
+                className={cn(
+                  "absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-sm ring-offset-background transition-opacity hover:bg-secondary-hover hover:text-accent-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground",
+                  closeButtonClassName,
+                )}
+              >
+                <Cross2Icon className="h-[18px] w-[18px]" />
+                <span className="sr-only">Close</span>
+              </DialogPrimitive.Close>
+            </ShadTooltip>
+          )}
         </DialogPrimitive.Content>
       </DialogPortal>
     );
   },
-);
+) as React.ForwardRefExoticComponent<DialogContentProps & React.RefAttributes<React.ElementRef<typeof DialogPrimitive.Content>>>;
 
 const DialogHeader = ({
   className,
@@ -168,3 +173,5 @@ export {
   DialogTrigger,
   VisuallyHidden,
 };
+
+export type { DialogContentProps };

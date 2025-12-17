@@ -417,6 +417,19 @@ export default function NodeStatus({
                       {normalizeTimeString(validationStatus?.data?.duration)}
                     </span>
                   </div>
+                ) : conditionError ? (
+                  // Show error indicator for failed components
+                  <div
+                    data-testid={
+                      `node_status_icon_` +
+                      display_name.toLowerCase() +
+                      `_error`
+                    }
+                    className="flex items-center self-center text-destructive"
+                    title={validationString || "Component failed"}
+                  >
+                    {iconStatus}
+                  </div>
                 ) : (
                   <div
                     data-testid={

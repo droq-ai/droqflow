@@ -1,5 +1,8 @@
+import React from "react";
 import ForwardedIconComponent from "@/components/common/genericIconComponent";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { useGetFlowJobStatus } from "@/controllers/API/queries/jobs/use-get-flow-job-status";
+import { useCancelJobMutation } from "@/controllers/API/queries/jobs/use-cancel-job";
 import useAlertStore from "@/stores/alertStore";
 import type { FlowType } from "@/types/flow";
 import useDuplicateFlow from "../../hooks/use-handle-duplicate";
@@ -21,6 +24,40 @@ const DropdownComponent = ({
   const setSuccessData = useAlertStore((state) => state.setSuccessData);
   const setErrorData = useAlertStore((state) => state.setErrorData);
   const { handleDuplicate } = useDuplicateFlow({ flow: flowData });
+
+  // Get workflow job status for this flow
+  const { data: jobStatus } = useGetFlowJobStatus(
+    flowData.id,
+    {
+      enabled: !flowData.is_component,
+      refetchInterval: (data) => {
+        // Poll every 2 seconds if running, otherwise don't poll
+        return data?.status === "RUNNING" ? 2000 : false;
+      },
+    }
+  );
+
+  const isRunning = jobStatus?.status === "RUNNING";
+  const cancelJob = useCancelJobMutation({
+    onSuccess: () => {
+      setSuccessData({
+        title: "Workflow stopped successfully",
+      });
+    },
+    onError: (error: any) => {
+      setErrorData({
+        title: "Failed to stop workflow",
+        list: [error?.message || "Unknown error"],
+      });
+    },
+  });
+
+  const handleStop = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (jobStatus?.job_id) {
+      cancelJob.mutate({ job_id: jobStatus.job_id });
+    }
+  };
 
   const duplicateFlow = () => {
     handleDuplicate().then(() =>
@@ -56,6 +93,21 @@ const DropdownComponent = ({
         />
         Edit details
       </DropdownMenuItem>
+      {isRunning && !flowData.is_component && (
+        <DropdownMenuItem
+          onClick={handleStop}
+          className="cursor-pointer text-destructive"
+          data-testid="btn-stop-workflow"
+          disabled={cancelJob.isPending}
+        >
+          <ForwardedIconComponent
+            name={cancelJob.isPending ? "Loader2" : "Square"}
+            aria-hidden="true"
+            className={`mr-2 h-4 w-4 ${cancelJob.isPending ? "animate-spin" : ""}`}
+          />
+          Stop
+        </DropdownMenuItem>
+      )}
       <DropdownMenuItem
         onClick={(e) => {
           e.stopPropagation();
