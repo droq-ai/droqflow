@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     fi && \
     cd src/backend/base && \
     uv sync --extra postgresql && \
-    uv pip install "celery>=5.4.0,<6.0.0" "asgiref>=3.7.0,<4.0.0"
+    uv pip install "celery>=5.4.0,<6.0.0" "asgiref>=3.7.0,<4.0.0" "nats-py>=2.10.0,<3.0.0"
 
 # Install local lfx package in editable mode
 RUN if [ -d "./src/lfx" ]; then \

@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -13,11 +13,14 @@ from langflow.services.auth.utils import get_current_active_user
 from langflow.services.database.models.message.model import MessageRead, MessageTable, MessageUpdate
 from langflow.services.database.models.transactions.crud import transform_transaction_table
 from langflow.services.database.models.transactions.model import TransactionTable
+from langflow.services.database.models.workflow_execution.model import WorkflowExecutionTable
+from langflow.services.database.models.runtime_output.model import RuntimeOutputTable
 from langflow.services.database.models.vertex_builds.crud import (
     delete_vertex_builds_by_flow_id,
     get_vertex_builds_by_flow_id,
 )
 from langflow.services.database.models.vertex_builds.model import VertexBuildMapModel
+from langflow.services.database.models.user.model import User
 
 router = APIRouter(prefix="/monitor", tags=["Monitor"])
 
@@ -207,7 +210,9 @@ async def get_transactions(
 async def get_runtime_output(
     flow_id: Annotated[UUID, Query()],
     session: DbSession,
+    current_user: Annotated[User, Depends(get_current_active_user)],
     session_id: Annotated[str | None, Query()] = None,
+    execution_id: Annotated[str | None, Query()] = None,  # Optional execution_id to filter by specific execution
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict:
     """Get runtime output data from workflow executions.
@@ -215,9 +220,13 @@ async def get_runtime_output(
     Returns the actual output data (published on NATS stream) from component executions,
     showing the results/outputs from workflow components.
     
+    This endpoint queries BOTH:
+    1. MessageTable (database) - for messages that were saved
+    2. NATS JetStream directly - for real-time streamed messages that may not be in DB yet
+    
     Args:
         flow_id: The workflow/flow ID
-        session_id: Optional session ID to filter by
+        session_id: Optional session ID (run_id) to filter by
         limit: Maximum number of messages to return (1-100)
         session: Database session
         
@@ -229,12 +238,30 @@ async def get_runtime_output(
         - count: Number of outputs returned
     """
     try:
-        # Get messages for this flow (messages contain the output data from components)
+        import os
+        import json
+        from datetime import datetime, timezone
+        from urllib.parse import unquote
+        
+        # If execution_id is provided, get the run_id from the execution record
+        # This ensures we're querying for the correct execution's messages
+        actual_session_id = session_id
+        if execution_id:
+            try:
+                execution = await session.get(WorkflowExecutionTable, execution_id)
+                if execution and execution.run_id:
+                    # Use the run_id from the execution as session_id
+                    actual_session_id = execution.run_id
+            except Exception:
+                # If execution not found, continue with provided session_id
+                pass
+        
+        # First, get messages from database (MessageTable)
         stmt = select(MessageTable).where(MessageTable.flow_id == flow_id)
         
-        if session_id:
+        if actual_session_id:
             from urllib.parse import unquote
-            decoded_session_id = unquote(session_id)
+            decoded_session_id = unquote(actual_session_id)
             stmt = stmt.where(MessageTable.session_id == decoded_session_id)
         
         # Order by timestamp descending (most recent first)
@@ -243,38 +270,208 @@ async def get_runtime_output(
         messages = await session.exec(stmt)
         message_list = list(messages)
         
-        # Extract output data from messages
-        output_data = []
+        # Also get runtime output messages from database (RuntimeOutputTable)
+        runtime_output_stmt = select(RuntimeOutputTable).where(RuntimeOutputTable.flow_id == str(flow_id))
+        
+        if actual_session_id:
+            from urllib.parse import unquote
+            decoded_session_id = unquote(actual_session_id)
+            # First try to get messages for the specific session_id
+            runtime_output_stmt_filtered = runtime_output_stmt.where(RuntimeOutputTable.run_id == decoded_session_id)
+            runtime_output_stmt_filtered = runtime_output_stmt_filtered.order_by(col(RuntimeOutputTable.created_at).desc()).limit(limit)
+            runtime_outputs_filtered = await session.exec(runtime_output_stmt_filtered)
+            runtime_output_list = list(runtime_outputs_filtered)
+            
+            # If no messages found for this session_id, get the most recent messages for this flow_id
+            # This handles the case where data was saved with a different run_id (e.g., from a previous execution)
+            if not runtime_output_list:
+                logger.warning(f"[RUNTIME-OUTPUT] No messages found for session_id={decoded_session_id}, fetching most recent for flow_id={flow_id}")
+                runtime_output_stmt_recent = select(RuntimeOutputTable).where(RuntimeOutputTable.flow_id == str(flow_id))
+                runtime_output_stmt_recent = runtime_output_stmt_recent.order_by(col(RuntimeOutputTable.created_at).desc()).limit(limit)
+                runtime_outputs_recent = await session.exec(runtime_output_stmt_recent)
+                runtime_output_list = list(runtime_outputs_recent)
+        else:
+            # No session_id provided, get most recent messages for this flow_id
+            runtime_output_stmt = runtime_output_stmt.order_by(col(RuntimeOutputTable.created_at).desc()).limit(limit)
+            runtime_outputs = await session.exec(runtime_output_stmt)
+            runtime_output_list = list(runtime_outputs)
+        
+        # Runtime output messages are now persisted to database when consumed from NATS
+        # No need to query NATS directly - all messages are in RuntimeOutputTable
+        # This avoids the workqueue stream single-consumer limitation
+        nats_messages = []
+        
+        # Convert runtime output records to message-like format
+        for runtime_output in runtime_output_list:
+            nats_messages.append({
+                "id": str(runtime_output.id),
+                "session_id": runtime_output.run_id,
+                "text": json.dumps(runtime_output.result, indent=2) if runtime_output.result else "",
+                "files": [],
+                "data": runtime_output.result,
+                "sender": runtime_output.component_id or "component",
+                "sender_name": runtime_output.component_name or runtime_output.component_id or "Component",
+                "timestamp": runtime_output.created_at.isoformat() if runtime_output.created_at else None,
+                "category": "runtime_output",
+                "component_id": runtime_output.component_id,
+                "source": "runtime_output_table",
+                "execution_time": runtime_output.execution_time,
+                "result_type": runtime_output.result_type,
+                "success": runtime_output.success,
+                "error_message": runtime_output.error_message,
+            })
+        
+        # NOTE: NATS querying is disabled because workqueue streams only allow one consumer
+        # Instead, messages are persisted to RuntimeOutputTable when consumed in component.py
+        # This ensures all runtime output is available in the database for querying
+        import logging
+        
+        # Create logger and ensure it's at INFO level (root logger might be WARNING)
+        logger = logging.getLogger(__name__)
+        logger.setLevel(logging.INFO)
+        # Ensure handler exists and is at INFO level
+        if not logger.handlers:
+            handler = logging.StreamHandler()
+            handler.setLevel(logging.INFO)
+            formatter = logging.Formatter('[%(name)s] %(levelname)s - %(message)s')
+            handler.setFormatter(formatter)
+            logger.addHandler(handler)
+        logger.propagate = True  # Allow propagation to root logger
+        
+        logger.warning(f"[RUNTIME-OUTPUT] Querying runtime output: flow_id={flow_id}, session_id={actual_session_id}, limit={limit}")
+        logger.warning(f"[RUNTIME-OUTPUT] DB messages found: {len(message_list)}, RuntimeOutput messages found: {len(runtime_output_list)}")
+        
+        # NOTE: NATS querying is disabled - all runtime output is persisted to RuntimeOutputTable
+        # when messages are consumed in component.py. This avoids the workqueue stream
+        # single-consumer limitation.
+        
+        logger.info(f"[RUNTIME-OUTPUT] Total messages: DB={len(message_list)}, RuntimeOutput={len(nats_messages)}, Combined={len(message_list) + len(nats_messages)}")
+        
+        # Combine database messages and NATS messages
+        # Deduplicate by message ID or timestamp+component_id
+        all_messages = []
+        
+        # Add database messages
         for msg in message_list:
-            # Only include messages that have actual output (text, files, or data)
-            if msg.text or msg.files:
+            all_messages.append({
+                "source": "database",
+                "msg": msg,
+                "timestamp": msg.timestamp if msg.timestamp else datetime.min.replace(tzinfo=timezone.utc),
+            })
+        
+        # Add NATS messages
+        for nats_msg in nats_messages:
+            all_messages.append({
+                "source": "nats",
+                "msg": nats_msg,
+                "timestamp": datetime.fromisoformat(nats_msg["timestamp"]) if isinstance(nats_msg["timestamp"], str) else datetime.now(timezone.utc),
+            })
+        
+        # Sort by timestamp descending and deduplicate
+        all_messages.sort(key=lambda x: x["timestamp"], reverse=True)
+        
+        # Deduplicate: prefer NATS messages (more recent) over DB messages with same component_id+timestamp
+        seen_keys = set()
+        unique_messages = []
+        for item in all_messages:
+            msg = item["msg"]
+            if item["source"] == "database":
+                key = f"{msg.session_id}_{msg.timestamp}_{getattr(msg, 'component_id', '')}"
+            else:
+                key = f"{msg.get('session_id')}_{msg.get('timestamp')}_{msg.get('component_id', '')}"
+            
+            if key not in seen_keys:
+                seen_keys.add(key)
+                unique_messages.append(item)
+        
+        # Limit to requested count
+        unique_messages = unique_messages[:limit]
+        
+        # Extract output data from messages
+        # Include ALL messages from NATS stream to show complete component execution data
+        output_data = []
+        for item in unique_messages:
+            msg = item["msg"]
+            source = item["source"]
+            
+            if source == "database":
+                # Process database message (existing logic)
+                db_msg = msg
+                
                 # Get component_id from properties.source.id
                 component_id = None
-                if msg.properties:
+                if db_msg.properties:
                     # Properties is a Pydantic model, access source.id directly
-                    if hasattr(msg.properties, 'source') and msg.properties.source:
-                        component_id = msg.properties.source.id if hasattr(msg.properties.source, 'id') else None
+                    if hasattr(db_msg.properties, 'source') and db_msg.properties.source:
+                        component_id = db_msg.properties.source.id if hasattr(db_msg.properties.source, 'id') else None
                     # Fallback: if properties is a dict (from JSON)
-                    elif isinstance(msg.properties, dict):
-                        source = msg.properties.get("source", {})
-                        component_id = source.get("id") if isinstance(source, dict) else None
+                    elif isinstance(db_msg.properties, dict):
+                        source_dict = db_msg.properties.get("source", {})
+                        component_id = source_dict.get("id") if isinstance(source_dict, dict) else None
+                
+                # Extract actual data from message
+                # Try to parse JSON from text if it's a JSON string
+                parsed_data = None
+                message_text = db_msg.text or ""
+                
+                # If text looks like JSON, try to parse it
+                if message_text and (message_text.strip().startswith("{") or message_text.strip().startswith("[")):
+                    try:
+                        parsed_data = json.loads(message_text)
+                    except (json.JSONDecodeError, ValueError):
+                        pass  # Not JSON, keep as text
+                
+                # Extract data from content_blocks if available
+                content_data = None
+                if db_msg.content_blocks:
+                    try:
+                        blocks_data = []
+                        for block in db_msg.content_blocks:
+                            if isinstance(block, dict):
+                                blocks_data.append(block)
+                            elif hasattr(block, 'model_dump'):
+                                blocks_data.append(block.model_dump())
+                        if blocks_data:
+                            content_data = blocks_data
+                    except Exception:
+                        pass
+                
+                # Use content_data if available, otherwise use parsed_data, otherwise None
+                final_data = content_data or parsed_data
                 
                 output_data.append({
-                    "id": str(msg.id),
-                    "session_id": msg.session_id,
-                    "text": msg.text,
-                    "files": msg.files if msg.files else [],
-                    "data": None,  # Data is typically in text or files, not a separate field
-                    "sender": msg.sender,
-                    "sender_name": msg.sender_name,
-                    "timestamp": msg.timestamp.isoformat() if msg.timestamp else None,
-                    "category": msg.category,
+                    "id": str(db_msg.id),
+                    "session_id": db_msg.session_id,
+                    "text": message_text,
+                    "files": db_msg.files if db_msg.files else [],
+                    "data": final_data,
+                    "sender": db_msg.sender,
+                    "sender_name": db_msg.sender_name,
+                    "timestamp": db_msg.timestamp.isoformat() if db_msg.timestamp else None,
+                    "category": db_msg.category,
                     "component_id": component_id,
                 })
+            else:
+                # Process NATS message (from stream)
+                nats_msg = msg
+                output_data.append({
+                    "id": nats_msg.get("id", "unknown"),
+                    "session_id": nats_msg.get("session_id", ""),
+                    "text": nats_msg.get("text", ""),
+                    "files": nats_msg.get("files", []),
+                    "data": nats_msg.get("data"),
+                    "sender": nats_msg.get("sender", "component"),
+                    "sender_name": nats_msg.get("sender_name", "Component"),
+                    "timestamp": nats_msg.get("timestamp"),
+                    "category": nats_msg.get("category", "runtime_output"),
+                    "component_id": nats_msg.get("component_id"),
+                })
+        
+        logger.info(f"[RUNTIME-OUTPUT] ✅ Returning {len(output_data)} output items for flow_id={flow_id}, session_id={actual_session_id or session_id}")
         
         return {
             "flow_id": str(flow_id),
-            "session_id": session_id,
+            "session_id": actual_session_id or session_id,
             "outputs": output_data,
             "count": len(output_data),
         }

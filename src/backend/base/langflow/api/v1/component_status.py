@@ -16,6 +16,7 @@ from langflow.api.utils import CurrentActiveUser, DbSession
 from langflow.services.database.models.component_execution.model import ComponentExecutionStatusTable
 from langflow.services.database.models.user.model import User
 from langflow.services.database.models.workflow_execution.model import WorkflowExecutionTable
+from langflow.services.database.models.runtime_output.model import RuntimeOutputTable
 from langflow.services.deps import get_db_service
 
 router = APIRouter(prefix="/component-status", tags=["component-status"])
@@ -107,6 +108,129 @@ async def update_component_status(
             await session.refresh(component_status)
         
         return component_status
+
+
+async def save_runtime_output(
+    flow_id: str,
+    run_id: str,
+    component_id: str,
+    subject: str,
+    payload: dict[str, Any],
+    component_name: str | None = None,
+    component_type: str | None = None,
+) -> RuntimeOutputTable:
+    """
+    Save runtime output message to database.
+    
+    This function is called when consuming messages from NATS to persist
+    them in PostgreSQL for later retrieval.
+    
+    Args:
+        flow_id: Workflow ID
+        run_id: Run/session ID
+        component_id: Component ID
+        subject: NATS subject
+        payload: NATS message payload
+        component_name: Optional component display name
+        component_type: Optional component type/class name
+        
+    Returns:
+        RuntimeOutputTable instance
+    """
+    database_service = get_db_service()
+    
+    async with database_service.with_session() as session:
+        # Check if message already exists (deduplication by message_id)
+        message_id = payload.get("message_id")
+        if message_id:
+            result = await session.exec(
+                select(RuntimeOutputTable).where(
+                    RuntimeOutputTable.message_id == message_id
+                )
+            )
+            existing = result.first()
+            if existing:
+                # Message already saved, return existing
+                return existing
+        
+        # Create new runtime output record
+        runtime_output = RuntimeOutputTable.from_nats_message(
+            flow_id=flow_id,
+            run_id=run_id,
+            component_id=component_id,
+            subject=subject,
+            payload=payload,
+            component_name=component_name,
+            component_type=component_type,
+        )
+        
+        session.add(runtime_output)
+        await session.commit()
+        await session.refresh(runtime_output)
+        
+        return runtime_output
+
+
+def save_runtime_output_sync(
+    flow_id: str,
+    run_id: str,
+    component_id: str,
+    subject: str,
+    payload: dict[str, Any],
+    component_name: str | None = None,
+    component_type: str | None = None,
+) -> None:
+    """
+    Synchronous wrapper for save_runtime_output.
+    
+    This can be called from sync contexts (like Celery workers) to save
+    runtime output messages to the database.
+    
+    Uses ThreadPoolExecutor to run async code in a separate thread with its own event loop,
+    avoiding the "AsyncToSync in the same thread as an async event loop" error.
+    
+    Args:
+        flow_id: Workflow ID
+        run_id: Run/session ID
+        component_id: Component ID
+        subject: NATS subject
+        payload: NATS message payload
+        component_name: Optional component display name
+        component_type: Optional component type/class name
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    
+    def run_in_thread():
+        """Run async function in a new thread with its own event loop."""
+        # Create a new event loop for this thread
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            # Run the async function
+            loop.run_until_complete(
+                save_runtime_output(
+                    flow_id=flow_id,
+                    run_id=run_id,
+                    component_id=component_id,
+                    subject=subject,
+                    payload=payload,
+                    component_name=component_name,
+                    component_type=component_type,
+                )
+            )
+        finally:
+            loop.close()
+    
+    try:
+        # Run in a thread pool executor to avoid async/sync conflicts
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(run_in_thread).result(timeout=10.0)
+    except Exception as e:
+        # Log but don't fail - message consumption should continue
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(f"Failed to save runtime output to database: {e}", exc_info=True)
 
 
 def update_component_status_sync(
@@ -350,6 +474,47 @@ async def get_component_status(
         "error_message": component_status.error_message,
         "output_data": component_status.output_data,
     }
+
+
+@router.post("/runtime-output")
+async def save_runtime_output_endpoint(
+    flow_id: str,
+    run_id: str,
+    component_id: str,
+    subject: str,
+    payload: dict[str, Any],
+    component_name: str | None = None,
+    component_type: str | None = None,
+) -> dict[str, Any]:
+    """
+    API endpoint to save runtime output message to database.
+    
+    This endpoint is called by the executor node after publishing to NATS
+    to persist messages in PostgreSQL.
+    """
+    try:
+        runtime_output = await save_runtime_output(
+            flow_id=flow_id,
+            run_id=run_id,
+            component_id=component_id,
+            subject=subject,
+            payload=payload,
+            component_name=component_name,
+            component_type=component_type,
+        )
+        return {
+            "success": True,
+            "id": str(runtime_output.id),
+            "message_id": runtime_output.message_id,
+        }
+    except Exception as e:
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.error(f"Failed to save runtime output via API: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to save runtime output: {str(e)}"
+        )
 
 
 @router.post("/{execution_id}/retroactive-extract")

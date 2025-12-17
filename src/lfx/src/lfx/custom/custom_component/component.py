@@ -455,7 +455,7 @@ class Component(CustomComponent):
         try:
             from lfx.schema.message import Message
             from lfx.schema.data import Data
-            
+            output_result: Any = None
             # Check if it's a serialized PrecomputedEmbeddings object
             if result.get("type") == "PrecomputedEmbeddings" or result_type == "Embeddings":
                 vectors = result.get("vectors", [])
@@ -463,12 +463,12 @@ class Component(CustomComponent):
                 # Reconstruct PrecomputedEmbeddings from serialized data
                 try:
                     from lfx.components.dfx.embeddings import PrecomputedEmbeddings
-                    return PrecomputedEmbeddings(vectors=vectors, texts=texts)
+                    output_result = PrecomputedEmbeddings(vectors=vectors, texts=texts)
                 except ImportError:
                     # Fallback: try export_embeddings version
                     try:
                         from lfx.components.dfx.export_embeddings import PrecomputedEmbeddings
-                        return PrecomputedEmbeddings(
+                        output_result = PrecomputedEmbeddings(
                             [{"vector": v, "text": t} for v, t in zip(vectors, texts)]
                         )
                     except ImportError:
@@ -502,20 +502,20 @@ class Component(CustomComponent):
                     # If data is a dict (from model_dump), use it directly
                     if isinstance(data_value, dict):
                         # Create Message with the data dict
-                        return Message(data=data_value, **{k: v for k, v in result.items() if k != "data"})
+                        output_result = Message(data=data_value, **{k: v for k, v in result.items() if k != "data"})
                     else:
                         # If data is already a Data object or something else, reconstruct
-                        return Message(**result)
+                        output_result = Message(**result)
                 elif any(key in result for key in ["text", "sender", "category", "session_id"]):
                     # It's a flattened Message dict - put it in data
-                    return Message(data=result)
+                    output_result = Message(data=result)
             
             # Check if it looks like a Data object
             if result_type == "Data" or (
                 isinstance(result, dict) and 
                 ("data" in result or "text_key" in result)
             ):
-                return Data(**result)
+                output_result = Data(**result)
                 
         except Exception:
             # Return as-is if reconstruction fails
@@ -523,13 +523,12 @@ class Component(CustomComponent):
         
         # For lists/tuples, recursively deserialize items
         if isinstance(result, list):
-            return [self._deserialize_result(item, "Unknown") for item in result]
+            output_result = [self._deserialize_result(item, "Unknown") for item in result]
         
         # For dicts, recursively deserialize values
         if isinstance(result, dict):
-            return {k: self._deserialize_result(v, "Unknown") for k, v in result.items()}
-        
-        return result
+            output_result = {k: self._deserialize_result(v, "Unknown") for k, v in result.items()}
+        return output_result
 
     def _build_stream_topic(self) -> str | None:
         """Construct the NATS subject for this component instance."""
@@ -1194,6 +1193,95 @@ class Component(CustomComponent):
             error_msg = f"Error discovering executor node for '{component_class}': {e}"
             raise RuntimeError(error_msg) from e
 
+    def _save_runtime_output_to_db(
+        self,
+        output_result: Any,
+        result_type: str,
+        message_id: str | None = None,
+        subject: str | None = None,
+        execution_time: float | None = None,
+        success: bool = True,
+        error: str | None = None,
+    ) -> None:
+        """Save component execution output to database for runtime output display.
+        
+        Args:
+            output_result: The deserialized component output result
+            result_type: Type of the result (e.g., "Message", "Data", "str")
+            message_id: Optional message ID for deduplication
+            subject: NATS subject/stream topic
+            execution_time: Optional execution time in seconds
+            success: Whether execution was successful
+            error: Optional error message if execution failed
+        """
+        try:
+            import logging
+            logger = logging.getLogger(__name__)
+            
+            # Get flow_id and run_id from component context
+            flow_id = None
+            run_id = None
+            
+            if hasattr(self, "graph") and self.graph:
+                flow_id = self.graph.flow_id
+                if hasattr(self.graph, "session_id") and self.graph.session_id:
+                    run_id = self.graph.session_id
+                elif hasattr(self.graph, "_run_id") and self.graph._run_id:
+                    run_id = self.graph._run_id
+                elif hasattr(self.graph, "_context") and self.graph._context:
+                    try:
+                        run_id = getattr(self.graph._context, "run_id", None)
+                        if not run_id and hasattr(self.graph._context, "session_id"):
+                            run_id = getattr(self.graph._context, "session_id", None)
+                        if not run_id and isinstance(self.graph._context, dict):
+                            run_id = self.graph._context.get("run_id") or self.graph._context.get("session_id")
+                    except Exception:
+                        pass
+            
+            if not flow_id or not run_id:
+                logger.warning(f"[RUNTIME-OUTPUT] Skipping save: flow_id={flow_id}, run_id={run_id}")
+                return
+            
+            component_id = self.get_id()
+            component_name = getattr(self, "display_name", None) or getattr(self, "_display_name", None)
+            component_type = self.__class__.__name__
+            
+            # Build subject if not provided
+            if not subject:
+                stream_topic = self._build_stream_topic()
+                subject = stream_topic or f"droq.local.public.{getattr(self, 'user_id', 'unknown')}.{flow_id}.{component_id}.out"
+            
+            # Serialize the output result to ensure it's JSON-serializable
+            serialized_result = self._serialize_value(output_result)
+            print(" YYYYYYYYYYYYYYY serialized result: ", serialized_result)
+            
+            # Prepare payload matching NATS message format
+            payload = {
+                "message_id": message_id,
+                "result": serialized_result,
+                "result_type": result_type,
+                "execution_time": execution_time,
+                "success": success,
+            }
+            if error:
+                payload["error"] = error
+            
+            from langflow.api.v1.component_status import save_runtime_output_sync
+            save_runtime_output_sync(
+                flow_id=str(flow_id),
+                run_id=str(run_id),
+                component_id=component_id,
+                subject=subject,
+                payload=payload,
+                component_name=component_name,
+                component_type=component_type,
+            )
+            logger.warning(f"[RUNTIME-OUTPUT] ✅ Saved runtime output to database: flow_id={flow_id}, run_id={run_id}, component_id={component_id}, result_type={result_type}")
+        except Exception as save_err:
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(f"[RUNTIME-OUTPUT] Failed to save runtime output to database: {save_err}", exc_info=True)
+
     async def _execute_via_executor_api(
         self, method_name: str, is_async: bool, timeout: int = 30, output_name: str | None = None
     ) -> Any:
@@ -1290,7 +1378,10 @@ class Component(CustomComponent):
                 if not component_state.get('stream_topic') or not message_id:
                     if http_result is not None:
                         _apply_updated_attributes()
-                        return self._deserialize_result(http_result, http_result_type)
+                        
+                        output_result = self._deserialize_result(http_result, http_result_type)
+                        print(f"xxxxxxxxxxxxxxx output_result 1: {output_result}")
+                        return output_result
                     error_msg = (
                         f"Cannot get result from stream: missing stream_topic or message_id. "
                         f"stream_topic={component_state.get('stream_topic')}, message_id={message_id}"
@@ -1314,7 +1405,22 @@ class Component(CustomComponent):
                     if not consumed:
                         if http_result is not None:
                             _apply_updated_attributes()
-                            return self._deserialize_result(http_result, http_result_type)
+                            output_result = self._deserialize_result(http_result, http_result_type)
+                            print("saving the output to the database ")
+                            #print(f"xxxxxxxxxxxxxxx output_result 2: {output_result}")
+                            # Save runtime output to database
+                            stream_topic = component_state.get('stream_topic')
+                            execution_time = result_data.get('execution_time')
+                            self._save_runtime_output_to_db(
+                                output_result=output_result,
+                                result_type=http_result_type,
+                                message_id=message_id,
+                                subject=stream_topic,
+                                execution_time=execution_time,
+                                success=True,
+                            )
+                            
+                            return output_result
                         error_msg = f"No messages consumed from topic {component_state.get('stream_topic')} (timeout or no messages available)"
                         raise RuntimeError(error_msg)
                     
@@ -1327,7 +1433,9 @@ class Component(CustomComponent):
                     if not matching_messages:
                         if http_result is not None:
                             _apply_updated_attributes()
-                            return self._deserialize_result(http_result, http_result_type)
+                            output_result = self._deserialize_result(http_result, http_result_type)
+                            print(f"xxxxxxxxxxxxxxx output_result 3: {output_result}")
+                            return output_result
                         error_msg = (
                             f"Message with ID {message_id} not found in consumed messages "
                             f"(found {len(consumed)} messages total from topic {component_state.get('stream_topic')})"
@@ -1343,12 +1451,15 @@ class Component(CustomComponent):
                     if consumed_result is None:
                         if http_result is not None:
                             _apply_updated_attributes()
-                            return self._deserialize_result(http_result, http_result_type)
+                            output_result = self._deserialize_result(http_result, http_result_type)
+                            print(f"xxxxxxxxxxxxxxx output_result 4: {output_result}")
+                            return output_result
                         error_msg = f"Consumed message has no result field (message_id: {message_id})"
                         raise RuntimeError(error_msg)
                     
                     # Deserialize the result from stream (same as we did for in-memory)
                     result = self._deserialize_result(consumed_result, consumed_result_type)
+                    print(f"xxxxxxxxxxxxxxx result: {result}")
                     
                 except RuntimeError:
                     # Re-raise RuntimeErrors (these are our intentional failures)
@@ -2277,13 +2388,20 @@ class Component(CustomComponent):
 
         try:
             # Always use executor node - local execution disabled
-            # Default to 10 seconds, allow component-specific timeouts
-            executor_timeout = getattr(self, "timeout", 10)
+            # Default to 60 seconds for operations that may take longer (e.g., Qdrant, embeddings)
+            # Allow component-specific timeouts via self.timeout attribute or parameters
+            executor_timeout = getattr(self, "timeout", None)
+            # Also check if timeout is in parameters (some components like Qdrant have timeout param)
+            if executor_timeout is None and hasattr(self, "params") and isinstance(self.params, dict):
+                executor_timeout = self.params.get("timeout")
+            if executor_timeout is None:
+                executor_timeout = 60  # Default 60 seconds for long-running operations
+            
             if isinstance(executor_timeout, (int, float)) and executor_timeout > 0:
-                # Use component timeout + small buffer, minimum 10 seconds
-                timeout_seconds = max(int(executor_timeout) + 5, 10)
+                # Use component timeout + small buffer, minimum 30 seconds
+                timeout_seconds = max(int(executor_timeout) + 10, 30)
             else:
-                timeout_seconds = 10  # Default 10 seconds
+                timeout_seconds = 60  # Default 60 seconds
             
             # Pass output name explicitly to ensure it's available on executor
             result = await self._execute_via_executor_api(
@@ -2954,6 +3072,11 @@ class Component(CustomComponent):
             List of consumed messages (each as a dict). If message_id is provided,
             returns list with the exact matching message (or empty if not found).
         """
+        import logging
+        logger = logging.getLogger(__name__)
+        # Use WARNING level to ensure it shows up (root logger might be WARNING)
+        logger.warning(f"[RUNTIME-OUTPUT] consume_stream_messages called: topic={topic}, message_id={message_id}, component={self.__class__.__name__}, component_id={self.get_id()}")
+        
         # Build topic if not provided
         if topic is None:
             user_id = getattr(self, "user_id", None) or getattr(self, "_user_id", None)
@@ -3019,11 +3142,17 @@ class Component(CustomComponent):
                         timeout=min(remaining_timeout, 1.0)
                     )
                     
+                    import logging
+                    logger = logging.getLogger(__name__)
+                    logger.warning(f"[RUNTIME-OUTPUT] Received message: message_id={data.get('message_id')}, has_component_class={'component_class' in data}, is_initialization={'initialized' in data}")
+                    
                     # If message_id is provided, only collect messages that match
                     # Otherwise, collect all execution messages (skip initialization)
                     msg_id = data.get('message_id')
                     is_initialization = 'initialized' in data
                     is_execution = 'component_class' in data and not is_initialization
+                    
+                    logger.warning(f"[RUNTIME-OUTPUT] Message processing: msg_id={msg_id}, message_id_filter={message_id}, is_initialization={is_initialization}, is_execution={is_execution}")
                     
                     # If filtering by message_id, only add matching messages
                     # Otherwise, add all execution messages
@@ -3031,6 +3160,116 @@ class Component(CustomComponent):
                         if msg_id == message_id:
                             messages.append(data)
                             consumed += 1
+                            
+                            # Save to database if this is a background job
+                            try:
+                                import logging
+                                logger = logging.getLogger(__name__)
+                                
+                                # Get flow_id and run_id from component context
+                                flow_id = None
+                                run_id = None
+                                
+                                # Get flow_id and run_id from graph context
+                                if hasattr(self, "graph") and self.graph:
+                                    flow_id = self.graph.flow_id
+                                    logger.warning(f"[RUNTIME-OUTPUT] Found graph, flow_id={flow_id}")
+                                    # Try graph.session_id first (set during workflow execution)
+                                    if hasattr(self.graph, "session_id") and self.graph.session_id:
+                                        run_id = self.graph.session_id
+                                        logger.warning(f"[RUNTIME-OUTPUT] Got run_id from graph.session_id: {run_id}")
+                                    # Try to get run_id from graph._run_id (set via graph.set_run_id())
+                                    if not run_id and hasattr(self.graph, "_run_id") and self.graph._run_id:
+                                        run_id = self.graph._run_id
+                                        logger.warning(f"[RUNTIME-OUTPUT] Got run_id from graph._run_id: {run_id}")
+                                    # Get run_id from graph context (set during workflow execution)
+                                    if not run_id and hasattr(self.graph, "_context") and self.graph._context:
+                                        try:
+                                            logger.warning(f"[RUNTIME-OUTPUT] Checking graph._context: {type(self.graph._context)}")
+                                            # Context is a dotdict, access run_id directly
+                                            run_id = getattr(self.graph._context, "run_id", None)
+                                            if not run_id and hasattr(self.graph._context, "session_id"):
+                                                run_id = getattr(self.graph._context, "session_id", None)
+                                            # Also try dict-style access for dotdict
+                                            if not run_id and isinstance(self.graph._context, dict):
+                                                run_id = self.graph._context.get("run_id") or self.graph._context.get("session_id")
+                                            if run_id:
+                                                logger.warning(f"[RUNTIME-OUTPUT] Got run_id from graph._context: {run_id}")
+                                        except Exception as ctx_err:
+                                            logger.warning(f"[RUNTIME-OUTPUT] Error accessing graph._context: {ctx_err}")
+                                
+                                elif hasattr(self, "_vertex") and self._vertex and hasattr(self._vertex, "graph"):
+                                    flow_id = self._vertex.graph.flow_id
+                                    logger.warning(f"[RUNTIME-OUTPUT] Found vertex.graph, flow_id={flow_id}")
+                                    # Try graph.session_id first
+                                    if hasattr(self._vertex.graph, "session_id") and self._vertex.graph.session_id:
+                                        run_id = self._vertex.graph.session_id
+                                        logger.warning(f"[RUNTIME-OUTPUT] Got run_id from vertex.graph.session_id: {run_id}")
+                                    # Try to get run_id from graph._run_id
+                                    if not run_id and hasattr(self._vertex.graph, "_run_id") and self._vertex.graph._run_id:
+                                        run_id = self._vertex.graph._run_id
+                                        logger.warning(f"[RUNTIME-OUTPUT] Got run_id from vertex.graph._run_id: {run_id}")
+                                    if not run_id and hasattr(self._vertex.graph, "_context") and self._vertex.graph._context:
+                                        try:
+                                            run_id = getattr(self._vertex.graph._context, "run_id", None)
+                                            if not run_id and hasattr(self._vertex.graph._context, "session_id"):
+                                                run_id = getattr(self._vertex.graph._context, "session_id", None)
+                                            # Also try dict-style access for dotdict
+                                            if not run_id and isinstance(self._vertex.graph._context, dict):
+                                                run_id = self._vertex.graph._context.get("run_id") or self._vertex.graph._context.get("session_id")
+                                            if run_id:
+                                                logger.warning(f"[RUNTIME-OUTPUT] Got run_id from vertex.graph._context: {run_id}")
+                                        except Exception as ctx_err:
+                                            logger.warning(f"[RUNTIME-OUTPUT] Error accessing vertex.graph._context: {ctx_err}")
+                                elif hasattr(self, "_flow_id"):
+                                    flow_id = self._flow_id
+                                    logger.warning(f"[RUNTIME-OUTPUT] Got flow_id from _flow_id: {flow_id}")
+                                
+                                # Also try to get run_id from component_state if available (from executor request)
+                                if not run_id:
+                                    component_state = getattr(self, "_component_state", {})
+                                    if isinstance(component_state, dict):
+                                        run_id = component_state.get("session_id") or component_state.get("run_id")
+                                        if run_id:
+                                            logger.warning(f"[RUNTIME-OUTPUT] Got run_id from component_state: {run_id}")
+                                
+                                # Check if this is a background job by checking if we have execution context
+                                # or if run_id is set (background jobs always have run_id)
+                                is_background = bool(run_id and flow_id)
+                                logger.warning(f"[RUNTIME-OUTPUT] Context check: flow_id={flow_id}, run_id={run_id}, is_background={is_background}")
+                                
+                                if is_background and flow_id and run_id:
+                                    component_id = self.get_id()
+                                    component_name = getattr(self, "display_name", None) or getattr(self, "_display_name", None)
+                                    component_type = self.__class__.__name__
+                                    
+                                    # Save to database
+                                    try:
+                                        logger.warning(f"[RUNTIME-OUTPUT] Saving runtime output: flow_id={flow_id}, run_id={run_id}, component_id={component_id}")
+                                        
+                                        from langflow.api.v1.component_status import save_runtime_output_sync
+                                        save_runtime_output_sync(
+                                            flow_id=str(flow_id),
+                                            run_id=str(run_id),
+                                            component_id=component_id,
+                                            subject=topic,
+                                            payload=data,
+                                            component_name=component_name,
+                                            component_type=component_type,
+                                        )
+                                        logger.warning(f"[RUNTIME-OUTPUT] ✅ Successfully saved runtime output for component {component_id}")
+                                    except Exception as save_err:
+                                        # Log but don't fail - message consumption should continue
+                                        logger.warning(f"[RUNTIME-OUTPUT] Failed to save runtime output to database: {save_err}", exc_info=True)
+                                else:
+                                    # Log when we skip saving (for debugging)
+                                    logger.warning(f"[RUNTIME-OUTPUT] Skipping save: flow_id={flow_id}, run_id={run_id}, is_background={is_background}")
+                            except Exception as save_exc:
+                                # Log the exception but don't break message consumption
+                                import logging
+                                logger = logging.getLogger(__name__)
+                                logger.warning(f"[RUNTIME-OUTPUT] Exception in save logic: {save_exc}", exc_info=True)
+                            
                             # Found the exact message, can break early
                             break
                         # Continue searching if not a match
@@ -3038,6 +3277,110 @@ class Component(CustomComponent):
                         # No message_id filter, collect all execution messages
                         messages.append(data)
                         consumed += 1
+                        
+                        # Save to database if this is a background job
+                        try:
+                            import logging
+                            logger = logging.getLogger(__name__)
+                            
+                            # Get flow_id and run_id from component context
+                            flow_id = None
+                            run_id = None
+                            
+                            # Get flow_id and run_id from graph context
+                            if hasattr(self, "graph") and self.graph:
+                                flow_id = self.graph.flow_id
+                                logger.warning(f"[RUNTIME-OUTPUT] Found graph, flow_id={flow_id}")
+                                # Try graph.session_id first (set during workflow execution)
+                                if hasattr(self.graph, "session_id") and self.graph.session_id:
+                                    run_id = self.graph.session_id
+                                    logger.warning(f"[RUNTIME-OUTPUT] Got run_id from graph.session_id: {run_id}")
+                                # Try to get run_id from graph._run_id (set via graph.set_run_id())
+                                if not run_id and hasattr(self.graph, "_run_id") and self.graph._run_id:
+                                    run_id = self.graph._run_id
+                                    logger.warning(f"[RUNTIME-OUTPUT] Got run_id from graph._run_id: {run_id}")
+                                # Get run_id from graph context (set during workflow execution)
+                                if not run_id and hasattr(self.graph, "_context") and self.graph._context:
+                                    try:
+                                        logger.warning(f"[RUNTIME-OUTPUT] Checking graph._context: {type(self.graph._context)}")
+                                        # Context is a dotdict, access run_id directly
+                                        run_id = getattr(self.graph._context, "run_id", None)
+                                        if not run_id and hasattr(self.graph._context, "session_id"):
+                                            run_id = getattr(self.graph._context, "session_id", None)
+                                        # Also try dict-style access for dotdict
+                                        if not run_id and isinstance(self.graph._context, dict):
+                                            run_id = self.graph._context.get("run_id") or self.graph._context.get("session_id")
+                                        if run_id:
+                                            logger.warning(f"[RUNTIME-OUTPUT] Got run_id from graph._context: {run_id}")
+                                    except Exception as ctx_err:
+                                        logger.warning(f"[RUNTIME-OUTPUT] Error accessing graph._context: {ctx_err}")
+                            elif hasattr(self, "_vertex") and self._vertex and hasattr(self._vertex, "graph"):
+                                flow_id = self._vertex.graph.flow_id
+                                logger.info(f"[RUNTIME-OUTPUT] Found vertex.graph, flow_id={flow_id}")
+                                # Try to get run_id from graph._run_id first
+                                if hasattr(self._vertex.graph, "_run_id") and self._vertex.graph._run_id:
+                                    run_id = self._vertex.graph._run_id
+                                    logger.info(f"[RUNTIME-OUTPUT] Got run_id from vertex.graph._run_id: {run_id}")
+                                if not run_id and hasattr(self._vertex.graph, "_context") and self._vertex.graph._context:
+                                    try:
+                                        run_id = getattr(self._vertex.graph._context, "run_id", None)
+                                        if not run_id and hasattr(self._vertex.graph._context, "session_id"):
+                                            run_id = getattr(self._vertex.graph._context, "session_id", None)
+                                        # Also try dict-style access for dotdict
+                                        if not run_id and isinstance(self._vertex.graph._context, dict):
+                                            run_id = self._vertex.graph._context.get("run_id") or self._vertex.graph._context.get("session_id")
+                                        if run_id:
+                                            logger.info(f"[RUNTIME-OUTPUT] Got run_id from vertex.graph._context: {run_id}")
+                                    except Exception as ctx_err:
+                                        logger.warning(f"[RUNTIME-OUTPUT] Error accessing vertex.graph._context: {ctx_err}")
+                            elif hasattr(self, "_flow_id"):
+                                flow_id = self._flow_id
+                                logger.info(f"[RUNTIME-OUTPUT] Got flow_id from _flow_id: {flow_id}")
+                            
+                            # Also try to get run_id from component_state if available (from executor request)
+                            if not run_id:
+                                component_state = getattr(self, "_component_state", {})
+                                if isinstance(component_state, dict):
+                                    run_id = component_state.get("session_id") or component_state.get("run_id")
+                                    if run_id:
+                                        logger.info(f"[RUNTIME-OUTPUT] Got run_id from component_state: {run_id}")
+                            
+                            # Check if this is a background job by checking if we have execution context
+                            # or if run_id is set (background jobs always have run_id)
+                            is_background = bool(run_id and flow_id)
+                            logger.warning(f"[RUNTIME-OUTPUT] Context check: flow_id={flow_id}, run_id={run_id}, is_background={is_background}")
+                            
+                            if is_background and flow_id and run_id:
+                                component_id = self.get_id()
+                                component_name = getattr(self, "display_name", None) or getattr(self, "_display_name", None)
+                                component_type = self.__class__.__name__
+                                
+                                # Save to database
+                                try:
+                                    logger.warning(f"[RUNTIME-OUTPUT] Saving runtime output: flow_id={flow_id}, run_id={run_id}, component_id={component_id}")
+                                    
+                                    from langflow.api.v1.component_status import save_runtime_output_sync
+                                    save_runtime_output_sync(
+                                        flow_id=str(flow_id),
+                                        run_id=str(run_id),
+                                        component_id=component_id,
+                                        subject=topic,
+                                        payload=data,
+                                        component_name=component_name,
+                                        component_type=component_type,
+                                    )
+                                    logger.warning(f"[RUNTIME-OUTPUT] ✅ Successfully saved runtime output for component {component_id}")
+                                except Exception as save_err:
+                                    # Log but don't fail - message consumption should continue
+                                    logger.warning(f"[RUNTIME-OUTPUT] Failed to save runtime output to database: {save_err}", exc_info=True)
+                            else:
+                                # Log when we skip saving (for debugging)
+                                logger.warning(f"[RUNTIME-OUTPUT] Skipping save: flow_id={flow_id}, run_id={run_id}, is_background={is_background}")
+                        except Exception as save_exc:
+                            # Log the exception but don't break message consumption
+                            import logging
+                            logger = logging.getLogger(__name__)
+                            logger.warning(f"[RUNTIME-OUTPUT] Exception in save logic: {save_exc}", exc_info=True)
                     
                 except asyncio.TimeoutError:
                     # No message received in this iteration, continue waiting

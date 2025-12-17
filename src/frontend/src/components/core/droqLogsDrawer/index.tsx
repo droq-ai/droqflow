@@ -13,6 +13,7 @@ import { useGetDroqDeploymentLogs } from "@/controllers/API/queries/droq/use-get
 import { useGetDroqWorkflowLogs } from "@/controllers/API/queries/droq/use-get-droq-workflow-logs";
 import { useGetDroqRuntimeLogs } from "@/controllers/API/queries/droq/use-get-droq-runtime-logs";
 import { useGetRuntimeOutput } from "@/controllers/API/queries/monitor/use-get-runtime-output";
+import { useGetFlowJobStatus } from "@/controllers/API/queries/jobs/use-get-flow-job-status";
 import { useSidebar } from "@/components/ui/sidebar";
 import { useWorkflowLifecycleStore } from "@/stores/workflowLifecycleStore";
 
@@ -80,7 +81,21 @@ export default function DroqLogsDrawer() {
   const showDeploymentButton = true; // Always show deployment logs button
   const showRuntimeButton = true; // Always show runtime logs button
 
+  // Get current job status to determine the active run_id (session_id)
+  const { data: jobStatus } = useGetFlowJobStatus(
+    currentFlowId,
+    {
+      enabled: !!currentFlowId && openDrawer === "runtime",
+      refetchInterval: openDrawer === "runtime" ? 3000 : false,
+    }
+  );
+  
+  // Use the current run_id from job status as session_id to filter runtime output
+  // This ensures we only show messages from the current execution, not old ones
+  const currentSessionId = jobStatus?.run_id || null;
+  
   // Get runtime output data (component results from NATS stream)
+  // Filter by current session_id to show only messages from the current run
   const shouldFetchRuntimeOutput = openDrawer === "runtime" && !!currentFlowId;
   const {
     data: runtimeOutputData,
@@ -89,7 +104,7 @@ export default function DroqLogsDrawer() {
     error: runtimeOutputError,
   } = useGetRuntimeOutput(
     currentFlowId,
-    null, // session_id - can be filtered later
+    currentSessionId, // Filter by current run's session_id
     {
       enabled: shouldFetchRuntimeOutput,
       refetchInterval: shouldFetchRuntimeOutput ? 3000 : false, // Poll every 3s when open
@@ -427,9 +442,13 @@ export default function DroqLogsDrawer() {
                       <div className="flex items-center justify-between text-xs">
                         <div className="flex items-center gap-2">
                           {output.component_id && (
-                            <span className="font-semibold text-primary">Component: {output.component_id.slice(0, 8)}...</span>
+                            <span className="font-semibold text-primary">
+                              Component: {output.component_id.length > 20 
+                                ? `${output.component_id.slice(0, 20)}...` 
+                                : output.component_id}
+                            </span>
                           )}
-                          {output.sender_name && (
+                          {output.sender_name && !output.component_id && (
                             <span className="font-semibold text-primary">{output.sender_name}</span>
                           )}
                           {output.sender && (
@@ -443,22 +462,29 @@ export default function DroqLogsDrawer() {
                         )}
                       </div>
 
-                      {/* Text Output */}
-                      {output.text && (
-                        <div className="text-sm whitespace-pre-wrap break-words bg-background/50 rounded p-2">
-                          {output.text}
-                        </div>
-                      )}
-
-                      {/* Data Output */}
+                      {/* Component Result Data - Priority display for structured data */}
                       {output.data && (
                         <div className="bg-background/50 rounded p-2">
-                          <div className="text-xs font-semibold text-muted-foreground mb-1">Data:</div>
-                          <pre className="text-xs overflow-x-auto">
+                          <div className="text-xs font-semibold text-muted-foreground mb-1">Streamed Data:</div>
+                          <pre className="text-xs overflow-x-auto max-h-96 overflow-y-auto font-mono">
                             {typeof output.data === 'string' 
                               ? output.data 
                               : JSON.stringify(output.data, null, 2)}
                           </pre>
+                        </div>
+                      )}
+                      
+                      {/* Text Output - Show if no structured data, or as additional info */}
+                      {output.text && (!output.data || (typeof output.data === 'object' && JSON.stringify(output.data) !== output.text)) && (
+                        <div className="text-sm whitespace-pre-wrap break-words bg-background/50 rounded p-2">
+                          {output.text}
+                        </div>
+                      )}
+                      
+                      {/* Show message if it has no text/data but has component_id (status messages) */}
+                      {!output.text && !output.data && !output.files?.length && output.component_id && (
+                        <div className="text-xs text-muted-foreground italic">
+                          Component execution message (no output data)
                         </div>
                       )}
 
@@ -493,8 +519,15 @@ export default function DroqLogsDrawer() {
                   <p className="text-xs mt-2 opacity-75">
                     {!currentFlowId 
                       ? "Select a workflow to view output" 
-                      : "Runtime output will appear when workflow executes"}
+                      : !currentSessionId
+                      ? "Start a workflow run to see streamed output"
+                      : "Runtime output will appear when components execute"}
                   </p>
+                  {!currentSessionId && jobStatus && (
+                    <p className="text-xs mt-1 opacity-60">
+                      Current status: {jobStatus.status || "No active run"}
+                    </p>
+                  )}
                   {runtimeOutputError && (
                     <div className="text-xs mt-2 text-destructive">
                       Error: {runtimeOutputError instanceof Error ? runtimeOutputError.message : String(runtimeOutputError)}

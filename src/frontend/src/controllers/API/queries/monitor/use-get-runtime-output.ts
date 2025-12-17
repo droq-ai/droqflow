@@ -56,6 +56,8 @@ export function useGetRuntimeOutput(
       if (sessionId) {
         params.append("session_id", sessionId);
       }
+      
+      // Note: execution_id can be added later if needed for more precise filtering
 
       const response = await api.get<RuntimeOutputResponse>(
         `/api/v1/monitor/runtime-output?${params.toString()}`
