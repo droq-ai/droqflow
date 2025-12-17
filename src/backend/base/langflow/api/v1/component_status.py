@@ -17,6 +17,7 @@ from langflow.services.database.models.component_execution.model import Componen
 from langflow.services.database.models.user.model import User
 from langflow.services.database.models.workflow_execution.model import WorkflowExecutionTable
 from langflow.services.database.models.runtime_output.model import RuntimeOutputTable
+from langflow.services.database.models.workflow_error.model import WorkflowErrorTable
 from langflow.services.deps import get_db_service
 
 router = APIRouter(prefix="/component-status", tags=["component-status"])
@@ -787,3 +788,119 @@ async def retroactive_extract_component_statuses(
         "message": f"Extracted and saved {saved_count} component statuses",
         "components": saved_components,
     }
+
+
+async def save_workflow_error(
+    flow_id: str,
+    run_id: str,
+    error_message: str,
+    execution_id: str | None = None,
+    component_id: str | None = None,
+    component_name: str | None = None,
+    component_type: str | None = None,
+    stream_topic: str | None = None,
+    error_type: str | None = None,
+    error_details: dict[str, Any] | None = None,
+    retry_count: int = 0,
+) -> WorkflowErrorTable:
+    """
+    Save workflow execution error to database.
+    
+    This function is called when errors occur during workflow execution
+    to persist them for analysis and debugging.
+    
+    Args:
+        flow_id: Workflow ID
+        run_id: Run/session ID
+        error_message: Error message
+        execution_id: Optional execution/job ID
+        component_id: Optional component ID where error occurred
+        component_name: Optional component display name
+        component_type: Optional component type/class name
+        stream_topic: Optional NATS stream topic
+        error_type: Optional error type/class name
+        error_details: Optional additional error details (stack trace, context, etc.)
+        retry_count: Number of retries attempted
+        
+    Returns:
+        WorkflowErrorTable instance
+    """
+    database_service = get_db_service()
+    
+    async with database_service.with_session() as session:
+        error = WorkflowErrorTable(
+            flow_id=flow_id,
+            run_id=run_id,
+            execution_id=execution_id,
+            component_id=component_id,
+            component_name=component_name,
+            component_type=component_type,
+            stream_topic=stream_topic,
+            error_message=error_message,
+            error_type=error_type,
+            error_details=error_details,
+            retry_count=retry_count,
+        )
+        
+        session.add(error)
+        await session.commit()
+        await session.refresh(error)
+        
+        return error
+
+
+def save_workflow_error_sync(
+    flow_id: str,
+    run_id: str,
+    error_message: str,
+    execution_id: str | None = None,
+    component_id: str | None = None,
+    component_name: str | None = None,
+    component_type: str | None = None,
+    stream_topic: str | None = None,
+    error_type: str | None = None,
+    error_details: dict[str, Any] | None = None,
+    retry_count: int = 0,
+) -> None:
+    """
+    Synchronous wrapper for save_workflow_error.
+    
+    This can be called from sync contexts (like Celery workers) to save
+    workflow errors to the database.
+    
+    Uses ThreadPoolExecutor to run async code in a separate thread with its own event loop,
+    avoiding the "AsyncToSync in the same thread as an async event loop" error.
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    
+    def run_in_thread():
+        """Run async function in a new thread with its own event loop."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(
+                save_workflow_error(
+                    flow_id=flow_id,
+                    run_id=run_id,
+                    error_message=error_message,
+                    execution_id=execution_id,
+                    component_id=component_id,
+                    component_name=component_name,
+                    component_type=component_type,
+                    stream_topic=stream_topic,
+                    error_type=error_type,
+                    error_details=error_details,
+                    retry_count=retry_count,
+                )
+            )
+        finally:
+            loop.close()
+    
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(run_in_thread).result(timeout=10.0)
+    except Exception as e:
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.warning(f"Failed to save workflow error to database: {e}", exc_info=True)

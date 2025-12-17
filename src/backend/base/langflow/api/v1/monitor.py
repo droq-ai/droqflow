@@ -15,6 +15,7 @@ from langflow.services.database.models.transactions.crud import transform_transa
 from langflow.services.database.models.transactions.model import TransactionTable
 from langflow.services.database.models.workflow_execution.model import WorkflowExecutionTable
 from langflow.services.database.models.runtime_output.model import RuntimeOutputTable
+from langflow.services.database.models.workflow_error.model import WorkflowErrorTable
 from langflow.services.database.models.vertex_builds.crud import (
     delete_vertex_builds_by_flow_id,
     get_vertex_builds_by_flow_id,
@@ -474,6 +475,79 @@ async def get_runtime_output(
             "session_id": actual_session_id or session_id,
             "outputs": output_data,
             "count": len(output_data),
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+@router.get("/errors")
+async def get_workflow_errors(
+    flow_id: Annotated[str, Query(..., description="The workflow/flow ID")],
+    session: DbSession,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    run_id: str | None = Query(None, description="Optional run/session ID to filter by"),
+    execution_id: str | None = Query(None, description="Optional execution/job ID to filter by"),
+    limit: int = Query(100, ge=1, le=1000, description="Maximum number of errors to return"),
+) -> dict:
+    """Get workflow execution errors for analysis.
+    
+    Returns errors that occurred during workflow execution, allowing users
+    to debug and analyze failures.
+    
+    Args:
+        flow_id: The workflow/flow ID
+        run_id: Optional session ID (run_id) to filter by
+        execution_id: Optional execution/job ID to filter by
+        limit: Maximum number of errors to return (1-1000)
+        session: Database session
+        current_user: Current authenticated user
+        
+    Returns:
+        dict containing:
+        - flow_id: The flow identifier
+        - run_id: Run ID if provided
+        - execution_id: Execution ID if provided
+        - errors: List of error records
+        - count: Number of errors returned
+    """
+    try:
+        stmt = select(WorkflowErrorTable).where(WorkflowErrorTable.flow_id == flow_id)
+        
+        if run_id:
+            stmt = stmt.where(WorkflowErrorTable.run_id == run_id)
+        
+        if execution_id:
+            stmt = stmt.where(WorkflowErrorTable.execution_id == execution_id)
+        
+        # Order by created_at descending (most recent first)
+        stmt = stmt.order_by(col(WorkflowErrorTable.created_at).desc()).limit(limit)
+        
+        errors = await session.exec(stmt)
+        error_list = list(errors)
+        
+        return {
+            "flow_id": flow_id,
+            "run_id": run_id,
+            "execution_id": execution_id,
+            "errors": [
+                {
+                    "id": str(error.id),
+                    "flow_id": error.flow_id,
+                    "run_id": error.run_id,
+                    "execution_id": error.execution_id,
+                    "component_id": error.component_id,
+                    "component_name": error.component_name,
+                    "component_type": error.component_type,
+                    "stream_topic": error.stream_topic,
+                    "error_message": error.error_message,
+                    "error_type": error.error_type,
+                    "error_details": error.error_details,
+                    "retry_count": error.retry_count,
+                    "created_at": error.created_at.isoformat() if error.created_at else None,
+                }
+                for error in error_list
+            ],
+            "count": len(error_list),
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e

@@ -274,9 +274,65 @@ def execute_workflow_job(
             f"error={error_msg}, traceback:\n{error_traceback}"
         )
         
+        # Extract component information from error message for error saving
+        component_id = None
+        component_name = None
+        component_type = None
+        stream_topic = None
+        
+        # Try to extract component name from error message
+        import re
+        component_match = re.search(r"Component\s+(\w+)|building\s+Component\s+(\w+)|Error\s+building\s+Component\s+(\w+)", error_msg, re.IGNORECASE)
+        if component_match:
+            component_name = component_match.group(1) or component_match.group(2) or component_match.group(3)
+            # Try to find component_id from flow data
+            if flow and hasattr(flow, 'data') and flow.data:
+                try:
+                    flow_data = flow.data if isinstance(flow.data, dict) else {}
+                    nodes = flow_data.get('nodes', []) or []
+                    for node in nodes:
+                        node_type = node.get('type', '')
+                        node_display_name = node.get('data', {}).get('node', {}).get('display_name', '') if isinstance(node.get('data', {}), dict) else ''
+                        if component_name in node_type or component_name in node_display_name:
+                            component_id = node.get('id')
+                            component_type = node_type
+                            break
+                except Exception:
+                    pass
+        
+        # Get retry_enabled from context_data
+        retry_enabled = False
+        retry_count = 0
+        if context_data:
+            retry_enabled = context_data.get("retry_enabled", False)
+            retry_count = context_data.get("retry_count", 0)
+        
+        # Save error to database
+        try:
+            from langflow.api.v1.component_status import save_workflow_error_sync
+            save_workflow_error_sync(
+                flow_id=flow_id,
+                run_id=run_id,
+                error_message=error_msg,
+                execution_id=job_id,
+                component_id=component_id,
+                component_name=component_name,
+                component_type=component_type,
+                stream_topic=stream_topic,
+                error_type=type(e).__name__,
+                error_details={
+                    "traceback": error_traceback,
+                    "error_args": str(e.args) if hasattr(e, 'args') else None,
+                },
+                retry_count=retry_count,
+            )
+            logger.info(f"[JOB] Saved workflow error to database: job_id={job_id}, component={component_name}")
+        except Exception as error_save_err:
+            logger.warning(f"[JOB] Failed to save workflow error to database: {error_save_err}")
+        
         # Try to save component statuses for components that were initialized but not executed
         # This ensures we have some record of what was attempted, even if execution failed early
-        # CRITICAL: This code MUST run to save component statuses even when workflow fails early
+        # This code MUST run to save component statuses even when workflow fails early
         # or when component status reporting during execution fails
         try:
             from langflow.api.v1.component_status import update_component_status_sync
@@ -429,5 +485,78 @@ def execute_workflow_job(
                     logger.warning(f"[JOB] Execution record not found for job_id={job_id} when updating error")
         
         async_to_sync(update_error)()
+        
+        # Check if retry is enabled and retry the workflow
+        if retry_enabled:
+            max_retries = context_data.get("max_retries", 10) if context_data else 10
+            if retry_count < max_retries:
+                # Increment retry count
+                new_retry_count = retry_count + 1
+                logger.info(
+                    f"[JOB] Retry enabled: retrying workflow execution "
+                    f"(attempt {new_retry_count}/{max_retries}): job_id={job_id}, run_id={run_id}"
+                )
+                
+                # Update context_data with new retry count
+                if context_data:
+                    context_data["retry_count"] = new_retry_count
+                else:
+                    context_data = {"retry_count": new_retry_count}
+                
+                # Wait a bit before retrying (exponential backoff: 2^retry_count seconds, max 60s)
+                import time
+                wait_time = min(2 ** new_retry_count, 60)
+                logger.info(f"[JOB] Waiting {wait_time} seconds before retry...")
+                time.sleep(wait_time)
+                
+                # Create new run_id for retry
+                from uuid import uuid4
+                new_run_id = str(uuid4())
+                
+                # Retry the workflow execution
+                try:
+                    # Update execution record to show retry attempt
+                    async def update_retry():
+                        async with database_service.with_session() as session:
+                            execution = await session.get(WorkflowExecutionTable, job_id)
+                            if execution:
+                                execution.status = "RUNNING"
+                                execution.error_message = f"Retrying (attempt {new_retry_count}/{max_retries}): {error_msg[:500]}"
+                                execution.started_at = datetime.now(timezone.utc)
+                                await session.commit()
+                    
+                    async_to_sync(update_retry)()
+                    
+                    # Recursively call execute_workflow_job with new run_id and updated retry_count
+                    return execute_workflow_job(
+                        flow_id=flow_id,
+                        user_id=user_id,
+                        input_request_data=input_request_data,
+                        context_data=context_data,
+                        run_id=new_run_id,
+                        job_id=job_id,  # Keep same job_id for tracking
+                    )
+                except Exception as retry_err:
+                    logger.error(f"[JOB] Retry attempt {new_retry_count} also failed: {retry_err}")
+                    # Save the retry error
+                    try:
+                        from langflow.api.v1.component_status import save_workflow_error_sync
+                        save_workflow_error_sync(
+                            flow_id=flow_id,
+                            run_id=new_run_id,
+                            error_message=f"Retry attempt {new_retry_count} failed: {str(retry_err)}",
+                            execution_id=job_id,
+                            error_type=type(retry_err).__name__,
+                            retry_count=new_retry_count,
+                        )
+                    except Exception:
+                        pass
+                    raise
+            else:
+                logger.warning(
+                    f"[JOB] Max retries ({max_retries}) reached for job_id={job_id}, "
+                    f"stopping retry attempts"
+                )
+        
         raise
 

@@ -50,7 +50,7 @@ export function useGetRuntimeOutput(
 
       const params = new URLSearchParams({
         flow_id: flowId,
-        limit: "50",
+        limit: "10",
       });
 
       if (sessionId) {

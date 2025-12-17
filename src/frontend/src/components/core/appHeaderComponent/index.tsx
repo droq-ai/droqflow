@@ -62,13 +62,20 @@ export default function AppHeader(): JSX.Element {
         <Button
           unstyled
           onClick={() => navigate("/")}
-          className="mr-1 flex h-8 w-8 items-center"
+          className="flex items-center gap-1 hover:opacity-80 transition-opacity group"
           data-testid="icon-ChevronLeft"
         >
           {ENABLE_DATASTAX_LANGFLOW ? (
             <DataStaxLogo className="fill-black dark:fill-[white]" />
           ) : (
-            <DroqFlowLogo className="h-5 w-5" />
+            <>
+              <div className="flex items-center justify-center">
+                <DroqFlowLogo className="h-7 w-7 flex-shrink-0" />
+              </div>
+              <span className="text-base font-semibold tracking-tight text-gray-800 dark:text-gray-200 leading-tight select-none">
+                Droq <span className="font-semibold">Hub</span>
+              </span>
+            </>
           )}
         </Button>
         {ENABLE_DATASTAX_LANGFLOW && (

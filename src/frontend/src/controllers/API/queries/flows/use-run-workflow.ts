@@ -6,6 +6,7 @@ export interface RunWorkflowRequest {
   flow_id: string;
   payload?: Record<string, unknown>;
   run_in_background?: boolean;
+  retry_enabled?: boolean;
 }
 
 export interface RunWorkflowResponse {
@@ -32,10 +33,13 @@ export const useRunWorkflowMutation: useMutationFunctionType<
   ): Promise<RunWorkflowResponse> => {
     const body = request.payload ?? {};
 
-    // run_in_background is a query param on the endpoint
+    // run_in_background and retry_enabled are query params on the endpoint
     const params = new URLSearchParams();
     if (request.run_in_background) {
       params.append("run_in_background", "true");
+    }
+    if (request.retry_enabled) {
+      params.append("retry_enabled", "true");
     }
 
     const response = await api.post<RunWorkflowResponse>(

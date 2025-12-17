@@ -126,6 +126,7 @@ const ListComponent = ({
       FAILED: { label: "Failed", color: "text-red-500" },
       PENDING: { label: "Pending", color: "text-yellow-500" },
       CANCELLED: { label: "Cancelled", color: "text-gray-500" },
+      STOPPED: { label: "Stopped", color: "text-gray-500" },
     };
     
     const config = statusConfig[status as keyof typeof statusConfig];
@@ -207,7 +208,6 @@ const ListComponent = ({
                   {flowData.name}
                 </span>
               </div>
-              {getStatusDisplay()}
               <div className="flex min-w-0 flex-shrink text-xs text-muted-foreground">
                 <span className="truncate">
                   Edited {timeElapsed(flowData.updated_at)} ago
@@ -218,6 +218,7 @@ const ListComponent = ({
         </div>
 
         <div className="ml-5 flex items-center gap-2">
+          {getStatusDisplay()}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button

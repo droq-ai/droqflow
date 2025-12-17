@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import orjson
 import sqlalchemy as sa
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, Request, UploadFile, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from lfx.custom.custom_component.component import Component
@@ -357,7 +357,8 @@ async def simplified_run_flow(
     flow: Annotated[FlowRead | None, Depends(get_flow_by_id_or_endpoint_name)],
     input_request: SimplifiedAPIRequest | None = None,
     stream: bool = False,
-    run_in_background: bool = False,  # NEW: Enable background execution via Celery
+    run_in_background: bool = Query(False),  # NEW: Enable background execution via Celery
+    retry_enabled: bool = Query(False),  # NEW: Enable automatic retry on failure
     api_key_user: Annotated[UserRead, Depends(api_key_security)],
     context: dict | None = None,
     http_request: Request,
@@ -428,6 +429,13 @@ async def simplified_run_flow(
         
         run_id = str(uuid4())
         database_service = get_db_service()
+        
+        # Prepare context_data with retry settings
+        if context is None:
+            context = {}
+        context["retry_enabled"] = retry_enabled
+        context["retry_count"] = 0
+        context["max_retries"] = 1000  # Default max retries
         
         # Enqueue Celery job first to get job_id
         job = execute_workflow_job.delay(

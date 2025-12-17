@@ -3,6 +3,7 @@ import useFlowStore from "@/stores/flowStore";
 import PublishDropdown from "./deploy-dropdown";
 import PlaygroundButton from "./playground-button";
 import RunBackgroundButton from "./run-background-button";
+import RetryToggleButton from "./retry-toggle-button";
 
 type FlowToolbarOptionsProps = {
   open: boolean;
@@ -23,14 +24,16 @@ const FlowToolbarOptions = ({
 
   return (
     <div className="flex items-center gap-1.5">
-      <div className="flex h-full w-full gap-1.5 rounded-sm transition-all">
+      {/* PlaygroundButton (Play button) hidden */}
+      {/* <div className="flex h-full w-full gap-1.5 rounded-sm transition-all">
         <PlaygroundButton
           open={open}
           setOpen={setOpen}
           canvasOpen
         />
-      </div>
+      </div> */}
       <RunBackgroundButton />
+      <RetryToggleButton />
       <PublishDropdown
         openApiModal={openApiModal}
         setOpenApiModal={setOpenApiModal}

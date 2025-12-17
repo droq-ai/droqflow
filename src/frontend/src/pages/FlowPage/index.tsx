@@ -167,7 +167,7 @@ export default function FlowPage({ view }: { view?: boolean }): JSX.Element {
           <div className="flex h-full overflow-hidden">
             <SidebarProvider
               width="17.5rem"
-              defaultOpen={!isMobile}
+              defaultOpen={false}
               segmentedSidebar={ENABLE_NEW_SIDEBAR}
             >
               <DeploymentLogsProvider>

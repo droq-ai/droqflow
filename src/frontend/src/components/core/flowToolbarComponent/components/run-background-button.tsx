@@ -7,6 +7,8 @@ import { useGetFlowJobStatus } from "@/controllers/API/queries/jobs/use-get-flow
 import { useBackgroundJobComponentStatus } from "@/hooks/workflows/use-background-job-component-status";
 import useAlertStore from "@/stores/alertStore";
 import useFlowStore from "@/stores/flowStore";
+import { useWorkflowLifecycleStore } from "@/stores/workflowLifecycleStore";
+import { getRetryEnabled } from "./retry-toggle-button";
 
 const statusLabel: Record<string, string> = {
   RUNNING: "Running",
@@ -21,6 +23,7 @@ export default function RunBackgroundButton() {
   const flowId = currentFlow?.id;
   const setErrorData = useAlertStore((state) => state.setErrorData);
   const setSuccessData = useAlertStore((state) => state.setSuccessData);
+  const setOpenDrawer = useWorkflowLifecycleStore((state) => state.setOpenDrawer);
 
   // Track component execution status for background jobs
   useBackgroundJobComponentStatus(flowId ?? null);
@@ -80,9 +83,15 @@ export default function RunBackgroundButton() {
     const setBuildInfo = useFlowStore.getState().setBuildInfo;
     setBuildInfo(null);
     
+    const retryEnabled = getRetryEnabled(flowId);
+    
+    // Open runtime drawer automatically when run is clicked
+    setOpenDrawer("runtime");
+    
     runMutation.mutate({
       flow_id: flowId,
       run_in_background: true,
+      retry_enabled: retryEnabled,
     });
   };
 
@@ -95,7 +104,7 @@ export default function RunBackgroundButton() {
     <div className="flex items-center gap-2">
       {isRunning ? (
         <Button
-          variant="outline"
+          variant="ghost"
           size="md"
           onClick={handleStop}
           disabled={cancelMutation.isPending}
@@ -110,7 +119,7 @@ export default function RunBackgroundButton() {
         </Button>
       ) : (
         <Button
-          variant="outline"
+          variant="ghost"
           size="md"
           onClick={handleRun}
           disabled={runMutation.isPending || !flowId}

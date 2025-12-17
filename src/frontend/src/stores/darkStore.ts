@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { GITHUB_OWNER, GITHUB_REPO } from "../constants/constants";
 import { getDiscordCount, getRepoStars } from "../controllers/API";
 import type { DarkStoreType } from "../types/zustand/dark";
 
@@ -37,7 +38,7 @@ export const useDarkStore = create<DarkStoreType>((set, get) => ({
 
     // if lastUpdated is null or the difference is greater than 2 hours
     if (lastUpdated === null || diff > 7200000) {
-      getRepoStars("langflow-ai", "langflow").then((res) => {
+      getRepoStars(GITHUB_OWNER, GITHUB_REPO).then((res) => {
         window.localStorage.setItem("githubStars", res?.toString() ?? "0");
         window.localStorage.setItem(
           "githubStarsLastUpdated",
