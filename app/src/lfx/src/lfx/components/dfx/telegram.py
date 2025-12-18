@@ -27,7 +27,7 @@ class DFXTelegramComponent(Component):
 
     display_name = "DFX Telegram"
     description = "Send messages via Telegram Bot API. Executes in droq-social-executor-node."
-    icon = "MessageSquare"
+    icon = "Telegram"
     name = "DFXTelegram"
     documentation: str = "https://github.com/droq/droq-social-executor-node"
 
@@ -54,7 +54,7 @@ class DFXTelegramComponent(Component):
             name="parse_mode",
             display_name="Parse Mode",
             info="Formatting mode for the message.",
-            options=["Text", "HTML", "MarkdownV2"],
+            options=["Text", "HTML","Markdown", "MarkdownV2"],
             value="Text",
             required=False,
         ),
@@ -119,7 +119,7 @@ class DFXTelegramComponent(Component):
         bot_token = str(self.bot_token) if self.bot_token is not None else ""
         chat_id = str(self.chat_id) if self.chat_id is not None else ""
         message_text = str(self.message_text) if self.message_text is not None else ""
-        parse_mode = str(self.parse_mode) if self.parse_mode is not None else "None"
+        parse_mode = str(self.parse_mode) if self.parse_mode is not None else "Text"
         disable_preview = bool(self.disable_preview) if self.disable_preview is not None else False
         silent = bool(self.silent) if self.silent is not None else False
 
