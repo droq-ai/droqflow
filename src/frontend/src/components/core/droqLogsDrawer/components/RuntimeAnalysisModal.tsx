@@ -11,6 +11,8 @@ import {
   Dialog,
   DialogContent,
 } from "@/components/ui/dialog";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 interface RuntimeAnalysisModalProps {
   open: boolean;
@@ -18,6 +20,7 @@ interface RuntimeAnalysisModalProps {
   runtimeOutput: any;
   workflowName: string;
   workflowId: string;
+  autoSelectError?: any; // Optional error to auto-select when opened
 }
 
 interface RunData {
@@ -33,6 +36,7 @@ export default function RuntimeAnalysisModal({
   runtimeOutput,
   workflowName,
   workflowId,
+  autoSelectError,
 }: RuntimeAnalysisModalProps) {
   const { mutateAsync: getFlow } = useGetFlow();
   const { mutateAsync: analyzeWorkflow } = useAnalyzeWorkflow();
@@ -47,9 +51,9 @@ export default function RuntimeAnalysisModal({
   const [workflowData, setWorkflowData] = useState<any>(null);
   const chatHistoryRef = useRef<HTMLDivElement>(null);
 
-  // Get the run_id (session_id) from the clicked runtime output
+  // Get the run_id (session_id) from the clicked runtime output or error
   // This is the single run we'll focus on
-  const currentRunId = runtimeOutput?.session_id || null;
+  const currentRunId = runtimeOutput?.session_id || runtimeOutput?.run_id || autoSelectError?.run_id || null;
 
   // Fetch outputs for THIS specific run only (same pattern as runtime drawer)
   const { 
@@ -104,6 +108,31 @@ export default function RuntimeAnalysisModal({
         });
     }
   }, [open, workflowId, workflowData, getFlow]);
+
+  // Auto-select error when opened from errors panel
+  useEffect(() => {
+    if (open && autoSelectError && currentRun && currentRun.errors.length > 0) {
+      // Find the matching error in currentRun.errors and auto-select it
+      const matchingIndex = currentRun.errors.findIndex(
+        (e: any) => e.component_id === autoSelectError.component_id && 
+                    e.error_message === autoSelectError.error_message
+      );
+      
+      if (matchingIndex !== -1) {
+        const error = currentRun.errors[matchingIndex];
+        const errorId = error.id || String(matchingIndex);
+        setSelectedErrors(new Set([errorId]));
+      } else if (autoSelectError.id) {
+        // Use the original error id if no match found
+        setSelectedErrors(new Set([autoSelectError.id]));
+      } else {
+        // If we have errors but couldn't match, select the first one
+        const firstError = currentRun.errors[0];
+        const errorId = firstError.id || "0";
+        setSelectedErrors(new Set([errorId]));
+      }
+    }
+  }, [open, autoSelectError, currentRun]);
 
 
   const toggleOutputSelection = (outputId: string) => {
@@ -634,7 +663,15 @@ export default function RuntimeAnalysisModal({
                                 : "bg-muted"
                             }`}
                           >
-                            <div className="text-sm whitespace-pre-wrap">{msg.content}</div>
+                            {msg.role === "assistant" ? (
+                              <div className="text-sm prose prose-sm dark:prose-invert max-w-none prose-headings:mt-3 prose-headings:mb-2 prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-code:bg-background prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-pre:bg-background prose-pre:p-2 prose-pre:rounded">
+                                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                                  {msg.content}
+                                </ReactMarkdown>
+                              </div>
+                            ) : (
+                              <div className="text-sm whitespace-pre-wrap">{msg.content}</div>
+                            )}
                           </div>
                         </div>
                       ))

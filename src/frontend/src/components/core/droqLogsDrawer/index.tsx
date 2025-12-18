@@ -32,6 +32,7 @@ export default function DroqLogsDrawer() {
   const runtimeDrawerRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
   const [selectedOutputForAnalysis, setSelectedOutputForAnalysis] = useState<any>(null);
+  const [selectedErrorForAnalysis, setSelectedErrorForAnalysis] = useState<any>(null);
   const [isAnalysisModalOpen, setIsAnalysisModalOpen] = useState(false);
 
   useEffect(() => {
@@ -935,6 +936,27 @@ export default function DroqLogsDrawer() {
                           </div>
                         </details>
                       )}
+
+                      {/* Analyse with AI Button */}
+                      <div className="flex justify-end mt-2">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 text-xs gap-1.5 text-primary hover:text-primary hover:bg-primary/10"
+                          onClick={() => {
+                            // Close the errors drawer first
+                            setOpenDrawer(null);
+                            setShouldAnimate(true);
+                            // Pass error with session_id (run_id) to open the analysis modal
+                            setSelectedOutputForAnalysis({ session_id: error.run_id });
+                            setSelectedErrorForAnalysis(error);
+                            setIsAnalysisModalOpen(true);
+                          }}
+                        >
+                          <ForwardedIconComponent name="Sparkles" className="h-3.5 w-3.5" />
+                          Analyse with AI
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -954,10 +976,16 @@ export default function DroqLogsDrawer() {
       {isAnalysisModalOpen && selectedOutputForAnalysis && (
         <RuntimeAnalysisModal
           open={isAnalysisModalOpen}
-          setOpen={setIsAnalysisModalOpen}
+          setOpen={(open) => {
+            setIsAnalysisModalOpen(open);
+            if (!open) {
+              setSelectedErrorForAnalysis(null);
+            }
+          }}
           runtimeOutput={selectedOutputForAnalysis}
           workflowName={currentFlow?.name || ""}
           workflowId={currentFlowId || ""}
+          autoSelectError={selectedErrorForAnalysis}
         />
       )}
     </>
