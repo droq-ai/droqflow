@@ -25,10 +25,11 @@ export interface RuntimeOutputResponse {
 /**
  * Hook to fetch runtime output data from workflow executions.
  * This shows the actual output data (published on NATS stream) from components.
+ * Uses run_id as the single identifier for the execution.
  */
 export function useGetRuntimeOutput(
   flowId: string | null,
-  sessionId: string | null = null,
+  runId: string | null = null,
   options?: {
     enabled?: boolean;
     refetchInterval?: number | false;
@@ -37,7 +38,7 @@ export function useGetRuntimeOutput(
   const { query } = UseRequestProcessor();
 
   return query(
-    ["useGetRuntimeOutput", flowId, sessionId],
+    ["useGetRuntimeOutput", flowId, runId],
     async (): Promise<RuntimeOutputResponse> => {
       if (!flowId) {
         return {
@@ -50,18 +51,15 @@ export function useGetRuntimeOutput(
 
       const params = new URLSearchParams({
         flow_id: flowId,
-        limit: sessionId ? "15" : "10", // Higher limit when fetching all runs (for analysis modal)
+        session_id: runId || "", // Backend still expects session_id parameter, but value is run_id
+        limit: "100", // Increased limit to show all component results (backend supports up to 100)
       });
-
-      if (sessionId) {
-        params.append("session_id", sessionId);
-      }
-      
-      // Note: execution_id can be added later if needed for more precise filtering
 
       const response = await api.get<RuntimeOutputResponse>(
         `/api/v1/monitor/runtime-output?${params.toString()}`
       );
+      console.log("[useGetRuntimeOutput] run_id:", runId, "flow id:", flowId);
+      console.log("[useGetRuntimeOutput] Response:", response.data.outputs.length);
 
       return response.data;
     },

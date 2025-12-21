@@ -8,12 +8,12 @@ export interface ComponentStatus {
   status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
   started_at: string | null;
   completed_at: string | null;
+  execution_time: number | null;
   error_message: string | null;
 }
 
 export interface ComponentStatusesResponse {
-  execution_id: string;
-  run_id: string;
+  run_id: string;  // Primary identifier (same as Celery job ID)
   components: ComponentStatus[];
 }
 
@@ -22,7 +22,7 @@ export interface ComponentStatusesResponse {
  * This provides real-time component-level status from the Celery worker.
  */
 export function useGetComponentStatuses(
-  executionId: string | null,
+  runId: string | null,
   options?: {
     enabled?: boolean;
     refetchInterval?: number | false | ((data: ComponentStatusesResponse | undefined) => number | false);
@@ -44,26 +44,25 @@ export function useGetComponentStatuses(
     }
   }
 
-  const isEnabled = (options?.enabled !== false) && !!executionId;
+  const isEnabled = (options?.enabled !== false) && !!runId;
   
   return query(
-    ["useGetComponentStatuses", executionId],
+    ["useGetComponentStatuses", runId],
     async (): Promise<ComponentStatusesResponse> => {
-      if (!executionId) {
+      if (!runId) {
         return {
-          execution_id: "",
           run_id: "",
           components: [],
         };
       }
 
-      console.log(`[useGetComponentStatuses] Fetching component statuses for execution: ${executionId}`);
+      console.log(`[useGetComponentStatuses] Fetching component statuses for run: ${runId}`);
       const response = await api.get<ComponentStatusesResponse>(
-        `/api/v1/component-status/${executionId}/components`
+        `/api/v1/component-status/${runId}/components`
       );
       
       console.log(`[useGetComponentStatuses] Received component statuses:`, {
-        executionId,
+        runId,
         componentCount: response.data.components.length,
         statuses: response.data.components.map(c => `${c.component_id}: ${c.status}`).slice(0, 5),
       });

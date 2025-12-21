@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import ForwardedIconComponent from "@/components/common/genericIconComponent";
 import { Button } from "@/components/ui/button";
 import { useRunWorkflowMutation } from "@/controllers/API/queries/flows/use-run-workflow";
@@ -24,16 +25,44 @@ export default function RunBackgroundButton() {
   const setErrorData = useAlertStore((state) => state.setErrorData);
   const setSuccessData = useAlertStore((state) => state.setSuccessData);
   const setOpenDrawer = useWorkflowLifecycleStore((state) => state.setOpenDrawer);
+  const queryClient = useQueryClient();
+
+  // Cache the run_id when a new run starts - this is the single identifier for the execution
+  // Persist in sessionStorage to survive page refreshes
+  const getCachedRunId = (): string | null => {
+    if (!flowId) return null;
+    try {
+      return sessionStorage.getItem(`run_id_${flowId}`);
+    } catch {
+      return null;
+    }
+  };
+  
+  const setCachedRunId = (runId: string | null) => {
+    if (!flowId) return;
+    try {
+      if (runId) {
+        sessionStorage.setItem(`run_id_${flowId}`, runId);
+      } else {
+        sessionStorage.removeItem(`run_id_${flowId}`);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
+  
+  const cachedRunIdRef = useRef<string | null>(getCachedRunId());
 
   // Track component execution status for background jobs
   useBackgroundJobComponentStatus(flowId ?? null);
 
+  // Use cached run_id - REQUIRED for querying (no time-based filtering)
   const {
     data: jobStatus,
     refetch: refetchStatus,
     isLoading: isLoadingStatus,
-  } = useGetFlowJobStatus(flowId ?? null, {
-    enabled: !!flowId,
+  } = useGetFlowJobStatus(flowId ?? null, cachedRunIdRef.current, {
+    enabled: !!flowId && !!cachedRunIdRef.current, // Only query if we have a run_id
     refetchInterval: (data) => {
       // Poll every 2 seconds if running or pending, otherwise don't poll
       const shouldPoll = data?.status === "RUNNING" || data?.status === "PENDING";
@@ -41,13 +70,46 @@ export default function RunBackgroundButton() {
     },
   });
 
+  // Update cached run_id when jobStatus changes and persist it
+  useEffect(() => {
+    if (jobStatus?.run_id && jobStatus.run_id !== cachedRunIdRef.current) {
+      cachedRunIdRef.current = jobStatus.run_id;
+      setCachedRunId(jobStatus.run_id);
+    }
+  }, [jobStatus?.run_id]);
+
   const runMutation = useRunWorkflowMutation({
     onSuccess: (data) => {
-      // Immediately invalidate and refetch status to get the new job_id and status
-      // This ensures we get the new execution, not the old cached one
+      // Cache the run_id immediately when a new run starts
+      // This ensures we always query for this specific execution, not old ones
+      // run_id is REQUIRED - no time-based filtering, only by specific run_id
+      if (data.run_id) {
+        const previousRunId = cachedRunIdRef.current;
+        cachedRunIdRef.current = data.run_id;
+        setCachedRunId(data.run_id); // Persist to sessionStorage immediately
+        console.log("[RunBackgroundButton] Cached new run_id:", data.run_id, "previous:", previousRunId);
+        
+        // CRITICAL: Clear all old runtime output queries immediately when new run starts
+        // This ensures the drawer shows empty state and then loads new data, not old data
+        queryClient.removeQueries({ 
+          queryKey: ["useGetRuntimeOutput", flowId],
+          exact: false // Remove all queries for this flow (old runIds)
+        });
+        queryClient.removeQueries({ 
+          queryKey: ["useGetWorkflowErrors", flowId],
+          exact: false
+        });
+        queryClient.removeQueries({ 
+          queryKey: ["useGetComponentStatuses"],
+          exact: false
+        });
+        console.log("[RunBackgroundButton] Cleared all old runtime output queries for new run_id:", data.run_id);
+      }
+      
+      // Immediately invalidate and refetch status to get the new execution
       // Use a small delay to ensure the backend has created the execution record
       setTimeout(() => {
-        // Invalidate the query cache to force a fresh fetch
+        // Invalidate the query cache to force a fresh fetch with the new run_id
         refetchStatus();
       }, 500);
     },
@@ -96,8 +158,8 @@ export default function RunBackgroundButton() {
   };
 
   const handleStop = () => {
-    if (!jobStatus?.job_id) return;
-    cancelMutation.mutate({ job_id: jobStatus.job_id });
+    if (!jobStatus?.run_id) return;
+    cancelMutation.mutate({ job_id: jobStatus.run_id }); // run_id is the job_id
   };
 
   return (

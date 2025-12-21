@@ -35,8 +35,26 @@ def convert_to_message(v) -> Message:
         print(f"[TypeConvert] Converting DataFrame to Message: {v.to_dict()}", flush=True)
         return v.to_message()
     if isinstance(v, dict):
-        print(f"[TypeConvert] Converting dict to Message: {v}", flush=True)
-        return Data(data=v).to_message()
+        # Check if dict has Data-compatible structure (from executor deserialization)
+        # This handles cases where _deserialize_result didn't convert it properly
+        if "data" in v or "text_key" in v:
+            # It's a Data-compatible dict, convert to Data first
+            try:
+                data_obj = Data(**v)
+                return data_obj.to_message()
+            except Exception as e:
+                print(f"[TypeConvert] Failed to create Data from dict: {e}, falling back to regular dict handling", flush=True)
+                # Fallback: wrap in Data
+                return Data(data=v).to_message()
+        else:
+            # Regular dict - check if it looks like it should be a Data object
+            # (e.g., has compressed_text, original_chars from LLMLingua)
+            if any(key in v for key in ["compressed_text", "original_chars", "compressed_chars"]):
+                # It's likely from LLMLingua or similar - wrap in Data with text field
+                text_value = v.get("compressed_text") or v.get("text") or str(v)
+                return Data(data={"text": text_value, **v}).to_message()
+            # Regular dict, wrap in Data
+            return Data(data=v).to_message()
     if isinstance(v, str):
         print(f"[TypeConvert] Converting str to Message: {v}", flush=True)
         return Message(text=v)

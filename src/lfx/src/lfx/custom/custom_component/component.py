@@ -1357,6 +1357,11 @@ class Component(CustomComponent):
                 http_result = result_data.get("result")
                 http_result_type = result_data.get("result_type", "Unknown")
 
+                # Extract and store execution_time from executor response for status reporting
+                execution_time = result_data.get("execution_time")
+                if execution_time is not None:
+                    self._last_execution_time = execution_time
+
                 def _apply_updated_attributes():
                     if isinstance(updated_attributes, dict):
                         if not hasattr(self, "_attributes") or self._attributes is None:
@@ -1378,7 +1383,9 @@ class Component(CustomComponent):
                 if not component_state.get('stream_topic') or not message_id:
                     if http_result is not None:
                         _apply_updated_attributes()
-                        
+                        # Store execution_time from HTTP response for status reporting
+                        if execution_time is not None:
+                            self._last_execution_time = execution_time
                         output_result = self._deserialize_result(http_result, http_result_type)
                         print(f"xxxxxxxxxxxxxxx output_result 1: {output_result}")
                         return output_result
@@ -1411,6 +1418,9 @@ class Component(CustomComponent):
                             # Save runtime output to database
                             stream_topic = component_state.get('stream_topic')
                             execution_time = result_data.get('execution_time')
+                            # Store execution_time for status reporting
+                            if execution_time is not None:
+                                self._last_execution_time = execution_time
                             self._save_runtime_output_to_db(
                                 output_result=output_result,
                                 result_type=http_result_type,
@@ -1433,6 +1443,9 @@ class Component(CustomComponent):
                     if not matching_messages:
                         if http_result is not None:
                             _apply_updated_attributes()
+                            # Store execution_time from HTTP response for status reporting
+                            if execution_time is not None:
+                                self._last_execution_time = execution_time
                             output_result = self._deserialize_result(http_result, http_result_type)
                             print(f"xxxxxxxxxxxxxxx output_result 3: {output_result}")
                             return output_result
@@ -1444,6 +1457,14 @@ class Component(CustomComponent):
                     
                     exact_msg = matching_messages[0]  # Get the exact matching message
                     
+                    # Extract execution_time from consumed message if available
+                    consumed_execution_time = exact_msg.get('execution_time')
+                    if consumed_execution_time is not None:
+                        self._last_execution_time = consumed_execution_time
+                    elif execution_time is not None:
+                        # Fallback to execution_time from HTTP response if not in message
+                        self._last_execution_time = execution_time
+                    
                     # Extract result from consumed message
                     consumed_result = exact_msg.get('result')
                     consumed_result_type = exact_msg.get('result_type', result_type)
@@ -1451,6 +1472,9 @@ class Component(CustomComponent):
                     if consumed_result is None:
                         if http_result is not None:
                             _apply_updated_attributes()
+                            # Store execution_time from HTTP response for status reporting
+                            if execution_time is not None:
+                                self._last_execution_time = execution_time
                             output_result = self._deserialize_result(http_result, http_result_type)
                             print(f"xxxxxxxxxxxxxxx output_result 4: {output_result}")
                             return output_result
