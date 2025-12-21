@@ -534,6 +534,7 @@ async def get_runtime_output(
                         "timestamp": nats_msg.get("timestamp"),
                         "category": nats_msg.get("category", "runtime_output"),
                         "component_id": nats_msg.get("component_id"),
+                        "execution_time": nats_msg.get("execution_time"),  # Include execution_time from RuntimeOutputTable
                     })
             except Exception as e:
                 logger.error(f"[RUNTIME-OUTPUT] Error processing message: {e}")

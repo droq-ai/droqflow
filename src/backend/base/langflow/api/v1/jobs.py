@@ -126,7 +126,7 @@ def execute_workflow_job(
             retry_delay = 0.2  # 200ms
             
             for attempt in range(max_retries):
-            async with database_service.with_session() as session:
+                async with database_service.with_session() as session:
                     execution = await session.get(WorkflowExecutionTable, run_id)
                     if execution:
                         return execution

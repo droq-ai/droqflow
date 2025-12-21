@@ -13,6 +13,7 @@ export interface RuntimeOutputItem {
   timestamp: string | null;
   category: string | null;
   component_id: string | null;
+  execution_time: number | null; // Execution time in seconds
 }
 
 export interface RuntimeOutputResponse {

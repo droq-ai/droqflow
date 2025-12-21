@@ -178,7 +178,7 @@ async def simple_run_flow(
         
         # Only set run_id on graph for background mode
         if is_background_mode:
-        graph.set_run_id(run_id)
+            graph.set_run_id(run_id)
             # Set session_id to run_id for background jobs (so components can access it)
             graph.session_id = run_id
         else:
@@ -483,17 +483,17 @@ async def simplified_run_flow(
                 )
             else:
                 try:
-            execution = WorkflowExecutionTable(
+                    execution = WorkflowExecutionTable(
                         execution_id=run_id,  # Primary key (for backward compatibility)
                         task_id=run_id,
                         run_id=run_id,  # Single identifier for all queries
-                flow_id=flow.id,
-                user_id=api_key_user.id,
-                status="PENDING",
-                input_data=input_request.model_dump() if input_request else {},
-            )
-            session.add(execution)
-            await session.commit()
+                        flow_id=flow.id,
+                        user_id=api_key_user.id,
+                        status="PENDING",
+                        input_data=input_request.model_dump() if input_request else {},
+                    )
+                    session.add(execution)
+                    await session.commit()
                     await logger.adebug(f"[ENDPOINT] Created execution record: run_id={run_id}")
                 except Exception as e:
                     # Handle UniqueViolation in case of race condition
