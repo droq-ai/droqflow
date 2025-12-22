@@ -89,7 +89,7 @@ function CollapsibleRuntimeOutputItem({
         <div className="flex items-center gap-3 flex-shrink-0">
           {/* Duration - Always visible on the right, before Analyse button */}
           {duration ? (
-            <span className="text-xs font-semibold text-foreground bg-muted/80 px-2.5 py-1 rounded border border-border/50">
+            <span className="text-xs font-semibold text-green-500 bg-muted/80 px-2.5 py-1 rounded border border-border/50">
               {duration}
             </span>
           ) : (
@@ -132,13 +132,6 @@ function CollapsibleRuntimeOutputItem({
               <pre className="text-xs overflow-x-auto max-h-96 overflow-y-auto font-mono leading-relaxed">
                 {formatStreamedData(output.data)}
               </pre>
-            </div>
-          )}
-          
-          {/* Text Output - Show if no structured data, or as additional info */}
-          {output.text && (!output.data || (typeof output.data === 'object' && JSON.stringify(output.data) !== output.text)) && (
-            <div className="text-sm whitespace-pre-wrap break-words bg-background/50 rounded p-2">
-              {output.text}
             </div>
           )}
           
