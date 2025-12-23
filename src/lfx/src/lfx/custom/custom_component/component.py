@@ -1283,7 +1283,7 @@ class Component(CustomComponent):
             logger.warning(f"[RUNTIME-OUTPUT] Failed to save runtime output to database: {save_err}", exc_info=True)
 
     async def _execute_via_executor_api(
-        self, method_name: str, is_async: bool, timeout: int = 30, output_name: str | None = None
+        self, method_name: str, is_async: bool, timeout: int = 300, output_name: str | None = None
     ) -> Any:
         """Execute component method via executor node API.
 
@@ -1353,6 +1353,14 @@ class Component(CustomComponent):
                 )
                 response.raise_for_status()
                 result_data = response.json()
+                
+                # Validate that result_data is a dictionary before accessing it
+                if not isinstance(result_data, dict):
+                    # If it's a string, it's likely an error message from the executor
+                    error_msg = str(result_data) if result_data else "Executor returned non-dict response"
+                    logger.error(f"[EXECUTOR] Executor returned non-dict response: {type(result_data).__name__} - {error_msg[:500]}")
+                    raise RuntimeError(f"Executor execution failed: {error_msg}")
+                
                 updated_attributes = result_data.get("updated_attributes")
                 http_result = result_data.get("result")
                 http_result_type = result_data.get("result_type", "Unknown")
@@ -2412,20 +2420,20 @@ class Component(CustomComponent):
 
         try:
             # Always use executor node - local execution disabled
-            # Default to 60 seconds for operations that may take longer (e.g., Qdrant, embeddings)
+            # Default to 300 seconds (5 minutes) for operations that may take longer (e.g., LLMs, embeddings, complex processing)
             # Allow component-specific timeouts via self.timeout attribute or parameters
             executor_timeout = getattr(self, "timeout", None)
             # Also check if timeout is in parameters (some components like Qdrant have timeout param)
             if executor_timeout is None and hasattr(self, "params") and isinstance(self.params, dict):
                 executor_timeout = self.params.get("timeout")
             if executor_timeout is None:
-                executor_timeout = 60  # Default 60 seconds for long-running operations
+                executor_timeout = 300  # Default 300 seconds (5 minutes) for long-running operations
             
             if isinstance(executor_timeout, (int, float)) and executor_timeout > 0:
-                # Use component timeout + small buffer, minimum 30 seconds
-                timeout_seconds = max(int(executor_timeout) + 10, 30)
+                # Use component timeout + small buffer (10%), minimum 30 seconds
+                timeout_seconds = max(int(executor_timeout * 1.1), 30)
             else:
-                timeout_seconds = 60  # Default 60 seconds
+                timeout_seconds = 300  # Default 300 seconds (5 minutes)
             
             # Pass output name explicitly to ensure it's available on executor
             result = await self._execute_via_executor_api(

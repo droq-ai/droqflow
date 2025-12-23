@@ -72,7 +72,6 @@ export default function RuntimeAnalysisModal({
   const { data: errorsData } = useGetWorkflowErrors(
     workflowId,
     currentRunId, // Filter by this run's run_id
-    null, // No execution_id filter
     {
       enabled: open && !!workflowId && !!currentRunId,
     }

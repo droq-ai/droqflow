@@ -9,7 +9,7 @@ import { useBackgroundJobComponentStatus } from "@/hooks/workflows/use-backgroun
 import useAlertStore from "@/stores/alertStore";
 import useFlowStore from "@/stores/flowStore";
 import { useWorkflowLifecycleStore } from "@/stores/workflowLifecycleStore";
-import { getRetryEnabled } from "./retry-toggle-button";
+import { getRetryEnabled, getScheduleConfig } from "./retry-toggle-button";
 
 const statusLabel: Record<string, string> = {
   RUNNING: "Running",

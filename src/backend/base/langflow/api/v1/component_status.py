@@ -33,7 +33,7 @@ async def update_component_status(
     output_data: dict[str, Any] | None = None,
     execution_time: float | None = None,
     execution_id: str | None = None,  # Optional, defaults to run_id (for database column)
-) -> ComponentExecutionStatusTable:
+) -> ComponentExecutionStatusTable | None:
     """
     Update or create component execution status.
     
@@ -52,7 +52,7 @@ async def update_component_status(
         execution_id: Optional execution_id (defaults to run_id, used for database column)
         
     Returns:
-        ComponentExecutionStatusTable instance
+        ComponentExecutionStatusTable instance, or None if workflow execution doesn't exist
     """
     database_service = get_db_service()
     
@@ -69,9 +69,21 @@ async def update_component_status(
             result = await session.exec(stmt)
             execution = result.first()
         
-        # Use execution's execution_id if found, otherwise use run_id
-        # For new records, execution_id = run_id, but for old records they may differ
-        execution_id_to_use = execution.execution_id if execution else (execution_id or run_id)
+        # If execution doesn't exist, we can't create component status (foreign key constraint)
+        # This can happen if the workflow execution failed to be created or there's a race condition
+        if not execution:
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(
+                f"[COMPONENT_STATUS] Cannot create component status: "
+                f"Workflow execution with run_id={run_id} not found. "
+                f"Skipping component status update for component_id={component_id}, status={status}"
+            )
+            # Return None to indicate the status update was skipped
+            return None
+        
+        # Use execution's execution_id (may differ from run_id for old records)
+        execution_id_to_use = execution.execution_id
         
         # Check if component status already exists - query by execution_id (database column)
         result = await session.exec(
@@ -1187,7 +1199,6 @@ def save_workflow_error_sync(
                     flow_id=flow_id,
                     run_id=run_id,
                     error_message=error_message,
-                    execution_id=run_id,
                     component_id=component_id,
                     component_name=component_name,
                     component_type=component_type,

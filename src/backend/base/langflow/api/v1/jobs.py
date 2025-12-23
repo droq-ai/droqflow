@@ -540,8 +540,16 @@ def execute_workflow_job(
                     
                     async_to_sync(update_retry)()
                     
-                    # Wait for the new job to complete
-                    return new_job.get(timeout=None)
+                    # Cannot wait for the new job within a Celery task (would block worker)
+                    # Instead, return the new job's AsyncResult so the caller can track it
+                    # The retry job will execute asynchronously
+                    logger.info(
+                        f"[JOB] Retry job submitted: new_run_id={new_run_id}. "
+                        f"Original task completing, retry will run asynchronously."
+                    )
+                    # Return the new job's result - caller can check its status
+                    # Note: We don't wait for it here to avoid blocking the worker
+                    return new_job
                 except Exception as retry_err:
                     logger.error(f"[JOB] Retry attempt {new_retry_count} also failed: {retry_err}")
                     # Save the retry error
