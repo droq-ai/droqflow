@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import ForwardedIconComponent from "@/components/common/genericIconComponent";
 import useDragStart from "@/components/core/cardComponent/hooks/use-on-drag-start";
-import { useGetFlowJobStatus } from "@/controllers/API/queries/jobs/use-get-flow-job-status";
+import { useGetLatestFlowJobStatus } from "@/controllers/API/queries/jobs/use-get-latest-flow-job-status";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -104,8 +104,8 @@ const ListComponent = ({
     getIcon().then(setIcon);
   }, [getIcon]);
 
-  // Get workflow job status for status display
-  const { data: jobStatus } = useGetFlowJobStatus(
+  // Get latest workflow job status for status display
+  const { data: jobStatus } = useGetLatestFlowJobStatus(
     flowData.id,
     {
       enabled: !flowData.is_component,

@@ -2,9 +2,8 @@ import { api } from "../../api";
 import { UseRequestProcessor } from "../../services/request-processor";
 
 export interface FlowJobStatusResponse {
-  job_id: string | null;
+  run_id: string | null;  // Primary identifier (same as Celery job ID)
   status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED" | null;
-  run_id: string | null;
   progress: number;
   started_at: string | null;
   completed_at: string | null;
@@ -12,10 +11,14 @@ export interface FlowJobStatusResponse {
 }
 
 /**
- * Hook to fetch the most recent workflow job status for a flow.
+ * Hook to fetch workflow job status for a flow.
+ * runId is REQUIRED - queries that specific execution by run_id.
+ * This ensures we always query for the current run, not old executions.
+ * The run_id should be cached when a new run starts.
  */
 export function useGetFlowJobStatus(
   flowId: string | null,
+  runId: string | null,  // REQUIRED - must be provided (cached when run starts)
   options?: {
     enabled?: boolean;
     refetchInterval?: number | false | ((data: FlowJobStatusResponse | undefined) => number | false);
@@ -38,13 +41,14 @@ export function useGetFlowJobStatus(
   }
 
   return query(
-    ["useGetFlowJobStatus", flowId],
+    ["useGetFlowJobStatus", flowId, runId],
     async (): Promise<FlowJobStatusResponse> => {
-      if (!flowId) {
+      if (!flowId || !runId) {
+        // If runId is not provided, return null - don't query
+        // This prevents querying old executions
         return {
-          job_id: null,
-          status: null,
           run_id: null,
+          status: null,
           progress: 0.0,
           started_at: null,
           completed_at: null,
@@ -52,14 +56,16 @@ export function useGetFlowJobStatus(
         };
       }
 
+      // Always query by specific run_id - this is the single identifier for the execution
+      // run_id is REQUIRED - no time-based filtering, only by specific run_id
       const response = await api.get<FlowJobStatusResponse>(
-        `/api/v1/flows/${flowId}/job-status`
+        `/api/v1/flows/${flowId}/job-status?run_id=${runId}`
       );
 
       return response.data;
     },
     {
-      enabled: (options?.enabled !== false) && !!flowId,
+      enabled: (options?.enabled !== false) && !!flowId && !!runId, // Require both flowId and runId
       refetchInterval: refetchInterval as any,
       refetchOnWindowFocus: false,
       refetchOnMount: true,

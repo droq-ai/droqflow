@@ -5,7 +5,6 @@ export interface WorkflowError {
   id: string;
   flow_id: string;
   run_id: string;
-  execution_id: string | null;
   component_id: string | null;
   component_name: string | null;
   component_type: string | null;
@@ -20,7 +19,6 @@ export interface WorkflowError {
 export interface WorkflowErrorsResponse {
   flow_id: string;
   run_id: string | null;
-  execution_id: string | null;
   errors: WorkflowError[];
   count: number;
 }
@@ -31,7 +29,6 @@ export interface WorkflowErrorsResponse {
 export function useGetWorkflowErrors(
   flowId: string | null,
   runId: string | null = null,
-  executionId: string | null = null,
   options?: {
     enabled?: boolean;
     refetchInterval?: number | false;
@@ -40,13 +37,12 @@ export function useGetWorkflowErrors(
   const { query } = UseRequestProcessor();
 
   return query(
-    ["useGetWorkflowErrors", flowId, runId, executionId],
+    ["useGetWorkflowErrors", flowId, runId],
     async (): Promise<WorkflowErrorsResponse> => {
       if (!flowId) {
         return {
           flow_id: "",
           run_id: null,
-          execution_id: null,
           errors: [],
           count: 0,
         };
@@ -59,10 +55,6 @@ export function useGetWorkflowErrors(
 
       if (runId) {
         params.append("run_id", runId);
-      }
-      
-      if (executionId) {
-        params.append("execution_id", executionId);
       }
 
       const response = await api.get<WorkflowErrorsResponse>(
