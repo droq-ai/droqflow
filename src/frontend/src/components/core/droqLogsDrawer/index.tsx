@@ -1,174 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import ForwardedIconComponent from "@/components/common/genericIconComponent";
 import { Button } from "@/components/ui/button";
-
-// Component for collapsible runtime output item
-function CollapsibleRuntimeOutputItem({ 
-  output, 
-  idx, 
-  formatStreamedData,
-  setOpenDrawer,
-  setShouldAnimate,
-  setSelectedOutputForAnalysis,
-  setIsAnalysisModalOpen,
-}: {
-  output: any;
-  idx: number;
-  formatStreamedData: (data: unknown) => string;
-  setOpenDrawer: (drawer: any) => void;
-  setShouldAnimate: (animate: boolean) => void;
-  setSelectedOutputForAnalysis: (output: any) => void;
-  setIsAnalysisModalOpen: (open: boolean) => void;
-}) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  
-  // Calculate duration from execution_time or timestamps
-  const getDuration = () => {
-    // Priority 1: Use execution_time if available (most accurate)
-    if (output.execution_time !== null && output.execution_time !== undefined) {
-      const durationMs = output.execution_time * 1000;
-      if (durationMs < 1000) {
-        return `${Math.round(durationMs)}ms`;
-      } else {
-        const seconds = durationMs / 1000;
-        if (seconds < 60) {
-          return `${seconds.toFixed(2)}s`;
-        } else {
-          const minutes = Math.floor(seconds / 60);
-          const remainingSeconds = seconds % 60;
-          return `${minutes}m ${remainingSeconds.toFixed(0)}s`;
-        }
-      }
-    }
-    
-    // Priority 2: Calculate from timestamps if available
-    if (output.timestamp) {
-      // Try to find started_at from component statuses or calculate from timestamp
-      // For now, we'll just show timestamp-based if execution_time is not available
-      // This is a fallback - ideally execution_time should always be available
-    }
-    
-    return null;
-  };
-  
-  const duration = getDuration();
-  const hasContent = !!(output.data || output.text || (output.files && output.files.length > 0));
-  
-  return (
-    <div
-      className="bg-secondary/50 rounded-md border-l-2 border-l-primary"
-    >
-      {/* Header - Always visible, clickable to expand/collapse */}
-      <div 
-        className="flex items-center justify-between px-3 py-2 cursor-pointer hover:bg-secondary/70 transition-colors"
-        onClick={() => hasContent && setIsExpanded(!isExpanded)}
-      >
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          {hasContent && (
-            <ForwardedIconComponent 
-              name={isExpanded ? "ChevronDown" : "ChevronRight"} 
-              className="h-4 w-4 text-muted-foreground flex-shrink-0" 
-            />
-          )}
-          <div className="flex items-center gap-2 min-w-0">
-            {output.component_id && (
-              <span className="font-semibold text-primary truncate">
-                {output.component_id.length > 30 
-                  ? `${output.component_id.slice(0, 30)}...` 
-                  : output.component_id}
-              </span>
-            )}
-            {output.sender_name && !output.component_id && (
-              <span className="font-semibold text-primary truncate">{output.sender_name}</span>
-            )}
-            {output.sender && (
-              <span className="text-muted-foreground text-xs truncate">({output.sender})</span>
-            )}
-          </div>
-        </div>
-        <div className="flex items-center gap-3 flex-shrink-0">
-          {/* Duration - Always visible on the right, before Analyse button */}
-          {duration ? (
-            <span className="text-xs font-semibold text-green-500 bg-muted/80 px-2.5 py-1 rounded border border-border/50">
-              {duration}
-            </span>
-          ) : (
-            // Show placeholder if no duration available
-            <span className="text-xs text-muted-foreground/50 italic">
-              No duration
-            </span>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 px-2 text-xs"
-            onClick={(e) => {
-              e.stopPropagation(); // Prevent expanding/collapsing when clicking button
-              // Close/minimize the runtime drawer to show the full analysis popup
-              setOpenDrawer(null);
-              setShouldAnimate(true);
-              // Small delay to allow drawer to close before opening modal
-              setTimeout(() => {
-                setSelectedOutputForAnalysis(output);
-                setIsAnalysisModalOpen(true);
-              }, 300);
-            }}
-          >
-            <ForwardedIconComponent name="Sparkles" className="h-3 w-3 mr-1" />
-            Analyse with AI
-          </Button>
-        </div>
-      </div>
-
-      {/* Collapsible Content */}
-      {isExpanded && hasContent && (
-        <div className="px-3 pb-3 space-y-2">
-          {/* Component Result Data - Priority display for structured data */}
-          {output.data && (
-            <div className="bg-background/50 rounded p-2">
-              <div className="text-xs font-semibold text-muted-foreground mb-1">
-                Streamed Data
-              </div>
-              <pre className="text-xs overflow-x-auto max-h-96 overflow-y-auto font-mono leading-relaxed">
-                {formatStreamedData(output.data)}
-              </pre>
-            </div>
-          )}
-          
-          {/* Show message if it has no text/data but has component_id (status messages) */}
-          {!output.text && !output.data && !output.files?.length && output.component_id && (
-            <div className="text-xs text-muted-foreground italic">
-              Component execution message (no output data)
-            </div>
-          )}
-
-          {/* Files */}
-          {output.files && output.files.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {output.files.map((file: string, fileIdx: number) => (
-                <div
-                  key={fileIdx}
-                  className="text-xs bg-background/50 rounded px-2 py-1 flex items-center gap-1"
-                >
-                  <ForwardedIconComponent name="File" className="h-3 w-3" />
-                  <span>{file}</span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Session ID */}
-          {output.session_id && (
-            <div className="text-xs text-muted-foreground">
-              Session: {output.session_id.slice(0, 8)}...
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 import DeploymentLogsModal from "@/modals/deploymentLogsModal";
 import FlowLogsModal from "@/modals/flowLogsModal";
 import { useGetDroqDeploymentByWorkflow } from "@/controllers/API/queries/droq/use-get-droq-deployment";
@@ -185,7 +17,6 @@ import { useGetFlowJobStatus } from "@/controllers/API/queries/jobs/use-get-flow
 import { useSidebar } from "@/components/ui/sidebar";
 import { useWorkflowLifecycleStore } from "@/stores/workflowLifecycleStore";
 import RuntimeAnalysisModal from "./components/RuntimeAnalysisModal";
-import { useQueryClient } from "@tanstack/react-query";
 
 type DrawerType = "deployment" | "runtime" | "errors" | null;
 
@@ -203,62 +34,6 @@ export default function DroqLogsDrawer() {
   const [selectedOutputForAnalysis, setSelectedOutputForAnalysis] = useState<any>(null);
   const [selectedErrorForAnalysis, setSelectedErrorForAnalysis] = useState<any>(null);
   const [isAnalysisModalOpen, setIsAnalysisModalOpen] = useState(false);
-  const queryClient = useQueryClient();
-  
-  // Track previous run_id to detect when a new run starts
-  const previousRunIdRef = useRef<string | null>(null);
-  
-  // Cache the run_id when a new run starts - this ensures we always query for the current run
-  // Persist in sessionStorage to survive page refreshes
-  const getCachedRunId = (): string | null => {
-    if (!currentFlowId) return null;
-    try {
-      return sessionStorage.getItem(`run_id_${currentFlowId}`);
-    } catch {
-      return null;
-    }
-  };
-  
-  const setCachedRunId = (runId: string | null) => {
-    if (!currentFlowId) return;
-    try {
-      if (runId) {
-        sessionStorage.setItem(`run_id_${currentFlowId}`, runId);
-      } else {
-        sessionStorage.removeItem(`run_id_${currentFlowId}`);
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  };
-  
-  const cachedRunIdRef = useRef<string | null>(getCachedRunId());
-  
-  // Use state to track cached run_id so changes trigger re-renders
-  // This ensures we get the new run_id immediately when run button caches it
-  const [cachedRunIdState, setCachedRunIdState] = useState<string | null>(getCachedRunId());
-  
-  // Poll sessionStorage to detect when run button caches a new run_id
-  useEffect(() => {
-    if (!currentFlowId) return;
-    
-    const checkSessionStorage = () => {
-      const storedRunId = getCachedRunId();
-      if (storedRunId !== cachedRunIdState) {
-        console.log("[DroqLogsDrawer] Detected new run_id in sessionStorage:", storedRunId, "previous:", cachedRunIdState);
-        setCachedRunIdState(storedRunId);
-        cachedRunIdRef.current = storedRunId;
-      }
-    };
-    
-    // Check immediately
-    checkSessionStorage();
-    
-    // Poll sessionStorage every 100ms to catch new run_id quickly
-    const interval = setInterval(checkSessionStorage, 100);
-    
-    return () => clearInterval(interval);
-  }, [currentFlowId, cachedRunIdState]);
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -347,75 +122,18 @@ export default function DroqLogsDrawer() {
   const showRuntimeButton = true; // Always show runtime logs button
   const showErrorsButton = true; // Always show errors button
 
-  // Get current job status - use cached run_id from state to query specific execution
+  // Get current job status to determine the active run_id (session_id)
   const { data: jobStatus } = useGetFlowJobStatus(
     currentFlowId,
-    cachedRunIdState, // Use state value so changes trigger query updates
     {
-      enabled: !!currentFlowId && !!cachedRunIdState, // Only query if we have a run_id
-      refetchInterval: 3000, // Poll every 3s when we have a run_id
+      enabled: !!currentFlowId && openDrawer === "runtime",
+      refetchInterval: openDrawer === "runtime" ? 3000 : false,
     }
   );
   
-  // Update cached run_id state when jobStatus changes and persist it
-  useEffect(() => {
-    if (jobStatus?.run_id && jobStatus.run_id !== cachedRunIdState) {
-      setCachedRunIdState(jobStatus.run_id);
-      cachedRunIdRef.current = jobStatus.run_id;
-      setCachedRunId(jobStatus.run_id);
-    }
-  }, [jobStatus?.run_id, cachedRunIdState]);
-  
-  // Use cached run_id from state (synced with sessionStorage) - this is the source of truth
-  const currentSessionId = cachedRunIdState || jobStatus?.run_id || null;
-  
-  // Detect when a new run starts and clear old data immediately
-  useEffect(() => {
-    if (!currentFlowId) return;
-    
-    const currentRunId = cachedRunIdState || null;
-    
-    // Check if run_id changed (new run started)
-    const runIdChanged = currentRunId !== null && currentRunId !== previousRunIdRef.current;
-    
-    if (runIdChanged) {
-      console.log("[DroqLogsDrawer] New run detected - clearing old runtime output:", {
-        previousRunId: previousRunIdRef.current,
-        currentRunId,
-      });
-      
-      // Remove all old query data immediately to prevent showing stale data
-      queryClient.removeQueries({ 
-        queryKey: ["useGetRuntimeOutput", currentFlowId],
-        exact: false
-      });
-      queryClient.removeQueries({ 
-        queryKey: ["useGetWorkflowErrors", currentFlowId],
-        exact: false
-      });
-      queryClient.removeQueries({ 
-        queryKey: ["useGetComponentStatuses"],
-        exact: false
-      });
-      
-      // Update ref immediately
-      previousRunIdRef.current = currentRunId;
-      
-      console.log("[DroqLogsDrawer] Cleared all old queries, new run_id:", currentRunId);
-    } else if (currentRunId === null && previousRunIdRef.current !== null) {
-      // Run completed or cleared - remove all cached data
-      console.log("[DroqLogsDrawer] Run cleared/completed, removing cached queries");
-      queryClient.removeQueries({ 
-        queryKey: ["useGetRuntimeOutput", currentFlowId],
-        exact: false
-      });
-      queryClient.removeQueries({ 
-        queryKey: ["useGetWorkflowErrors", currentFlowId],
-        exact: false
-      });
-      previousRunIdRef.current = null;
-    }
-  }, [currentFlowId, cachedRunIdState, queryClient]);
+  // Use the current run_id from job status as session_id to filter runtime output
+  // This ensures we only show messages from the current execution, not old ones
+  const currentSessionId = jobStatus?.run_id || null;
   
   // Get runtime output data (component results from NATS stream)
   // Filter by current session_id to show only messages from the current run
@@ -425,114 +143,77 @@ export default function DroqLogsDrawer() {
     isLoading: isLoadingRuntimeOutput,
     isFetching: isFetchingRuntimeOutput,
     error: runtimeOutputError,
-    refetch: refetchRuntimeOutput,
   } = useGetRuntimeOutput(
     currentFlowId,
     currentSessionId, // Filter by current run's session_id
     {
       enabled: shouldFetchRuntimeOutput,
-      refetchInterval: shouldFetchRuntimeOutput ? 2000 : false, // Poll every 2s when open (faster to catch last component)
+      refetchInterval: shouldFetchRuntimeOutput ? 3000 : false, // Poll every 3s when open
     }
   );
 
-  // Track previous job status to detect completion
-  const previousJobStatusRef = useRef<string | null>(null);
-  
-  // Refetch runtime output when workflow completes to catch last component's output
-  useEffect(() => {
-    if (!currentFlowId || !currentSessionId) return;
-    
-    const currentStatus = jobStatus?.status || null;
-    const previousStatus = previousJobStatusRef.current;
-    
-    // Detect when workflow transitions to completed/success state
-    const isCompleted = currentStatus === "SUCCESS" || currentStatus === "COMPLETED" || currentStatus === "FAILED";
-    const wasRunning = previousStatus && previousStatus !== "SUCCESS" && previousStatus !== "COMPLETED" && previousStatus !== "FAILED";
-    
-    if (wasRunning && isCompleted) {
-      console.log("[DroqLogsDrawer] Workflow completed, refetching runtime output to catch last component:", {
-        previousStatus,
-        currentStatus,
-        currentSessionId,
-      });
-      
-      // Immediately refetch to get the last component's output
-      refetchRuntimeOutput();
-      
-      // Also continue polling for a short time after completion to ensure we catch delayed outputs
-      // This handles cases where the last component's data is saved slightly after status changes
-      const timeout1 = setTimeout(() => refetchRuntimeOutput(), 2000);
-      const timeout2 = setTimeout(() => refetchRuntimeOutput(), 5000);
-      
-      return () => {
-        clearTimeout(timeout1);
-        clearTimeout(timeout2);
-      };
-    }
-    
-    previousJobStatusRef.current = currentStatus;
-  }, [currentFlowId, currentSessionId, jobStatus?.status, refetchRuntimeOutput]);
-
   // Limit runtime output to most recent 100 items to prevent frontend performance issues
   // Sort by timestamp (newest first) and keep only the latest 100
-  // Filter by currentSessionId to ensure we only show data from the current run
   const limitedRuntimeOutput = useMemo(() => {
     if (!runtimeOutputData?.outputs) return null;
     
-    // Filter by current session_id to ensure we only show data from the current run
-    const filteredOutputs = currentSessionId
-      ? runtimeOutputData.outputs.filter(
-          (output) => output.session_id === currentSessionId
-        )
-      : runtimeOutputData.outputs;
-    
     const MAX_RUNTIME_LOGS = 100;
-    // Sort by timestamp DESCENDING (newest first) to show latest components first
-    const sortedOutputs = [...filteredOutputs].sort((a, b) => {
+    const sortedOutputs = [...runtimeOutputData.outputs].sort((a, b) => {
       const timeA = a.timestamp ? new Date(a.timestamp).getTime() : 0;
       const timeB = b.timestamp ? new Date(b.timestamp).getTime() : 0;
-      // If timestamps are equal or very close (within 1 second), maintain stable order by component_id
-      if (Math.abs(timeA - timeB) < 1000) {
-        // For same timestamp, sort by component_id to maintain consistent order
-        const idA = a.component_id || "";
-        const idB = b.component_id || "";
-        return idB.localeCompare(idA); // Reverse for descending order
-      }
-      return timeB - timeA; // Descending order (newest first) - shows latest components first
+      return timeB - timeA; // Descending order (newest first)
     });
     
-    // Keep only the first 100 items (newest first)
+    // Keep only the most recent 100 items
     const limited = sortedOutputs.slice(0, MAX_RUNTIME_LOGS);
     
     return {
       ...runtimeOutputData,
       outputs: limited,
       count: limited.length,
-      totalCount: filteredOutputs.length, // Keep track of total for display (after filtering)
+      totalCount: runtimeOutputData.outputs.length, // Keep track of total for display
     };
-  }, [runtimeOutputData, currentSessionId]);
-  
+  }, [runtimeOutputData]);
+
   // Get workflow errors for analysis
-  // Always filter by current run_id to avoid showing old errors
-  const shouldFetchErrorsDetails = (openDrawer as DrawerType) === "errors" && !!currentFlowId;
+  // Always fetch errors count (even when drawer is closed) to show badge count
+  // But only fetch full details when drawer is open
+  const shouldFetchErrorsCount = !!currentFlowId; // Always fetch count
+  const shouldFetchErrorsDetails = (openDrawer as DrawerType) === "errors" && !!currentFlowId; // Fetch details only when open
   
-  // Fetch errors filtered by current run (for both count and details)
-  // This ensures we only show errors from the current run, not old ones
+  // Fetch all errors for this flow (for count badge) - no filtering
+  const {
+    data: errorsData,
+    isLoading: isLoadingErrors,
+    isFetching: isFetchingErrors,
+    error: errorsError,
+  } = useGetWorkflowErrors(
+    currentFlowId,
+    null, // Don't filter by run_id for count - show all errors for this flow
+    null, // Don't filter by execution_id for count - show all errors for this flow
+    {
+      enabled: shouldFetchErrorsCount, // Always enabled to get count
+      refetchInterval: shouldFetchErrorsDetails ? 5000 : 10000, // Poll every 5s when open, 10s when closed (for count)
+    }
+  );
+  
+  // When Errors drawer is open, fetch errors filtered by current run/execution
   const {
     data: errorsDataFiltered,
     isLoading: isLoadingErrorsFiltered,
     isFetching: isFetchingErrorsFiltered,
   } = useGetWorkflowErrors(
     currentFlowId,
-    currentSessionId, // Filter by current run's run_id
+    currentSessionId, // Filter by current run's session_id when drawer is open
+    jobStatus?.job_id || null, // Filter by execution_id when drawer is open
     {
-      enabled: !!currentFlowId, // Always enabled to get current run's errors
-      refetchInterval: shouldFetchErrorsDetails ? 5000 : 10000, // Poll every 5s when open, 10s when closed
+      enabled: shouldFetchErrorsDetails, // Only fetch when drawer is open
+      refetchInterval: shouldFetchErrorsDetails ? 5000 : false,
     }
   );
   
-  // Use filtered data (always filtered by current execution)
-  const displayErrorsData = errorsDataFiltered;
+  // Use filtered data when drawer is open, otherwise use count-only data
+  const displayErrorsData = (openDrawer as DrawerType) === "errors" ? errorsDataFiltered : errorsData;
 
   // Get runtime logs for runtime drawer (from running pods/agents) - keep for backward compatibility
   const shouldFetchRuntimeLogs = openDrawer === "runtime" && !!workflowName && !!userId && !!currentFlowId;
@@ -843,95 +524,17 @@ export default function DroqLogsDrawer() {
         >
           <div className="flex flex-col h-[50vh] max-h-[600px]">
             {/* Header */}
-            <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-muted/50">
-              <div className="flex items-center gap-3 flex-1 min-w-0">
-                {/* Run Status and Stats */}
-                {jobStatus && currentSessionId && (
-                  <div className="flex items-center gap-3 text-xs">
-                    {/* Status Badge */}
-                    {jobStatus.status && (
-                      <div className={`flex items-center gap-1.5 px-2 py-1 rounded-md font-medium ${
-                        jobStatus.status === "COMPLETED" 
-                          ? "bg-green-500/20 text-green-600 dark:text-green-400"
-                          : jobStatus.status === "FAILED"
-                          ? "bg-red-500/20 text-red-600 dark:text-red-400"
-                          : jobStatus.status === "RUNNING"
-                          ? "bg-blue-500/20 text-blue-600 dark:text-blue-400"
-                          : jobStatus.status === "PENDING"
-                          ? "bg-yellow-500/20 text-yellow-600 dark:text-yellow-400"
-                          : "bg-gray-500/20 text-gray-600 dark:text-gray-400"
-                      }`}>
-                        {jobStatus.status === "RUNNING" && (
-                          <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin" />
-                        )}
-                        {jobStatus.status === "COMPLETED" && (
-                          <ForwardedIconComponent name="CheckCircle2" className="h-3 w-3" />
-                        )}
-                        {jobStatus.status === "FAILED" && (
-                          <ForwardedIconComponent name="XCircle" className="h-3 w-3" />
-                        )}
-                        {jobStatus.status === "CANCELLED" && (
-                          <ForwardedIconComponent name="StopCircle" className="h-3 w-3" />
-                        )}
-                        <span className="capitalize">{jobStatus.status.toLowerCase()}</span>
-                      </div>
-                    )}
-                    
-                    {/* Total Execution Time */}
-                    {(() => {
-                      let totalTime: string | null = null;
-                      if (jobStatus.started_at && jobStatus.completed_at) {
-                        const start = new Date(jobStatus.started_at).getTime();
-                        const end = new Date(jobStatus.completed_at).getTime();
-                        const durationMs = end - start;
-                        if (durationMs < 1000) {
-                          totalTime = `${Math.round(durationMs)}ms`;
-                        } else {
-                          const seconds = durationMs / 1000;
-                          if (seconds < 60) {
-                            totalTime = `${seconds.toFixed(2)}s`;
-                          } else {
-                            const minutes = Math.floor(seconds / 60);
-                            const remainingSeconds = seconds % 60;
-                            totalTime = `${minutes}m ${remainingSeconds.toFixed(0)}s`;
-                          }
-                        }
-                      } else if (jobStatus.started_at && jobStatus.status === "RUNNING") {
-                        // Calculate elapsed time for running jobs
-                        const start = new Date(jobStatus.started_at).getTime();
-                        const now = Date.now();
-                        const durationMs = now - start;
-                        if (durationMs < 1000) {
-                          totalTime = `${Math.round(durationMs)}ms`;
-                        } else {
-                          const seconds = durationMs / 1000;
-                          if (seconds < 60) {
-                            totalTime = `${seconds.toFixed(1)}s`;
-                          } else {
-                            const minutes = Math.floor(seconds / 60);
-                            const remainingSeconds = seconds % 60;
-                            totalTime = `${minutes}m ${remainingSeconds.toFixed(0)}s`;
-                          }
-                        }
-                      }
-                      
-                      return totalTime ? (
-                        <div className="flex items-center gap-1.5 text-muted-foreground">
-                          <ForwardedIconComponent name="Clock" className="h-3 w-3" />
-                          <span className="font-medium">{totalTime}</span>
-                        </div>
-                      ) : null;
-                    })()}
-                    
-                    {/* Component Count */}
-                    {limitedRuntimeOutput && limitedRuntimeOutput.count > 0 && (
-                      <div className="flex items-center gap-1.5 text-muted-foreground">
-                        <ForwardedIconComponent name="Layers" className="h-3 w-3" />
-                        <span>{limitedRuntimeOutput.count} components</span>
-                      </div>
-                    )}
-                  </div>
-                )}
+            <div className="flex items-center justify-between px-3 py-1 border-b border-border bg-muted/50">
+              <div className="flex items-center gap-2">
+                {/* <ForwardedIconComponent name="Terminal" className="h-4 w-4" />
+                <h3 className="font-semibold text-sm">Runtime Logs</h3> */}
+              {/* <DrawerTabs
+                openDrawer={openDrawer}
+                setOpenDrawer={setOpenDrawer}
+              /> */}
+              {/* {isFetchingRuntimeLogs && (
+                <ForwardedIconComponent name="Loader2" className="h-3 w-3 animate-spin text-primary" />
+              )} */}
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -972,7 +575,7 @@ export default function DroqLogsDrawer() {
                           ? `/${limitedRuntimeOutput.totalCount}` 
                           : ''} items)
                         {limitedRuntimeOutput.totalCount && limitedRuntimeOutput.totalCount > limitedRuntimeOutput.count && (
-                          <span className="text-muted-foreground ml-1">(showing execution order)</span>
+                          <span className="text-muted-foreground ml-1">(showing most recent)</span>
                         )}
                       </span>
                       {isFetchingRuntimeOutput && (
@@ -982,16 +585,102 @@ export default function DroqLogsDrawer() {
                   </div>
                   
                   {limitedRuntimeOutput.outputs.map((output, idx) => (
-                    <CollapsibleRuntimeOutputItem
+                    <div
                       key={output.id || idx}
-                      output={output}
-                      idx={idx}
-                      formatStreamedData={formatStreamedData}
-                      setOpenDrawer={setOpenDrawer}
-                      setShouldAnimate={setShouldAnimate}
-                      setSelectedOutputForAnalysis={setSelectedOutputForAnalysis}
-                      setIsAnalysisModalOpen={setIsAnalysisModalOpen}
-                    />
+                      className="bg-secondary/50 rounded-md p-3 border-l-2 border-l-primary space-y-2"
+                    >
+                      {/* Header */}
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2">
+                          {output.component_id && (
+                            <span className="font-semibold text-primary">
+                              Component: {output.component_id.length > 20 
+                                ? `${output.component_id.slice(0, 20)}...` 
+                                : output.component_id}
+                            </span>
+                          )}
+                          {output.sender_name && !output.component_id && (
+                            <span className="font-semibold text-primary">{output.sender_name}</span>
+                          )}
+                          {output.sender && (
+                            <span className="text-muted-foreground">({output.sender})</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            onClick={() => {
+                              // Close/minimize the runtime drawer to show the full analysis popup
+                              setOpenDrawer(null);
+                              setShouldAnimate(true);
+                              // Small delay to allow drawer to close before opening modal
+                              setTimeout(() => {
+                                setSelectedOutputForAnalysis(output);
+                                setIsAnalysisModalOpen(true);
+                              }, 300);
+                            }}
+                          >
+                            <ForwardedIconComponent name="Sparkles" className="h-3 w-3 mr-1" />
+                            Analyse with AI
+                          </Button>
+                          {output.timestamp && (
+                            <span className="text-muted-foreground">
+                              {new Date(output.timestamp).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Component Result Data - Priority display for structured data */}
+                      {output.data && (
+                        <div className="bg-background/50 rounded p-2">
+                          <div className="text-xs font-semibold text-muted-foreground mb-1">
+                            Streamed Data
+                          </div>
+                          <pre className="text-xs overflow-x-auto max-h-96 overflow-y-auto font-mono leading-relaxed">
+                            {formatStreamedData(output.data)}
+                          </pre>
+                        </div>
+                      )}
+                      
+                      {/* Text Output - Show if no structured data, or as additional info */}
+                      {output.text && (!output.data || (typeof output.data === 'object' && JSON.stringify(output.data) !== output.text)) && (
+                        <div className="text-sm whitespace-pre-wrap break-words bg-background/50 rounded p-2">
+                          {output.text}
+                        </div>
+                      )}
+                      
+                      {/* Show message if it has no text/data but has component_id (status messages) */}
+                      {!output.text && !output.data && !output.files?.length && output.component_id && (
+                        <div className="text-xs text-muted-foreground italic">
+                          Component execution message (no output data)
+                        </div>
+                      )}
+
+                      {/* Files */}
+                      {output.files && output.files.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {output.files.map((file, fileIdx) => (
+                            <div
+                              key={fileIdx}
+                              className="text-xs bg-background/50 rounded px-2 py-1 flex items-center gap-1"
+                            >
+                              <ForwardedIconComponent name="File" className="h-3 w-3" />
+                              <span>{file}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Session ID */}
+                      {output.session_id && (
+                        <div className="text-xs text-muted-foreground">
+                          Session: {output.session_id.slice(0, 8)}...
+                        </div>
+                      )}
+                    </div>
                   ))}
                 </div>
               ) : (
@@ -1082,12 +771,14 @@ export default function DroqLogsDrawer() {
               />
               Errors
               {(() => {
-                // Show count from filtered data (only current execution's errors)
-                const errorCount = displayErrorsData?.count || 0;
+                // Show filtered count when drawer is open, total count when closed
+                const errorCount = (openDrawer as DrawerType) === "errors" && errorsDataFiltered
+                  ? errorsDataFiltered.count
+                  : errorsData?.count || 0;
                 return errorCount > 0 ? (
-                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-destructive/20 text-destructive text-[10px] font-semibold">
+                  <span className="ml-1 px-1.5 py-0.5 rounded-full bg-destructive/20 text-destructive text-[10px] font-semibold">
                     {errorCount}
-                </span>
+                  </span>
                 ) : null;
               })()}
             </Button>
@@ -1222,6 +913,9 @@ export default function DroqLogsDrawer() {
                         )}
                         {error.run_id && (
                           <div><span className="font-semibold">Run ID:</span> {error.run_id}</div>
+                        )}
+                        {error.execution_id && (
+                          <div><span className="font-semibold">Execution ID:</span> {error.execution_id}</div>
                         )}
                         {error.stream_topic && (
                           <div><span className="font-semibold">Stream Topic:</span> {error.stream_topic}</div>

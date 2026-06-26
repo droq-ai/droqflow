@@ -3,11 +3,11 @@ import { api } from "../../api";
 import { UseRequestProcessor } from "../../services/request-processor";
 
 export interface CancelJobRequest {
-  job_id: string; // run_id (same as Celery job ID)
+  job_id: string;
 }
 
 export interface CancelJobResponse {
-  run_id: string; // Primary identifier (same as Celery job ID)
+  job_id: string;
   status: string;
   message: string;
 }

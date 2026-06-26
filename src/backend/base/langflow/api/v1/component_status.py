@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, status
-from fastapi.responses import StreamingResponse
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
-import asyncio
-import json
+
 from langflow.api.utils import CurrentActiveUser, DbSession
 from langflow.services.database.models.component_execution.model import ComponentExecutionStatusTable
 from langflow.services.database.models.user.model import User
@@ -24,6 +24,7 @@ router = APIRouter(prefix="/component-status", tags=["component-status"])
 
 
 async def update_component_status(
+    execution_id: str,
     run_id: str,
     component_id: str,
     status: str,
@@ -31,8 +32,6 @@ async def update_component_status(
     component_type: str | None = None,
     error_message: str | None = None,
     output_data: dict[str, Any] | None = None,
-    execution_time: float | None = None,
-    execution_id: str | None = None,  # Optional, defaults to run_id (for database column)
 ) -> ComponentExecutionStatusTable:
     """
     Update or create component execution status.
@@ -41,15 +40,14 @@ async def update_component_status(
     It's designed to be called from within the worker process.
     
     Args:
-        run_id: The workflow run identifier (same as Celery job ID, primary API identifier)
+        execution_id: The workflow execution/job ID
+        run_id: The workflow run identifier
         component_id: The component/node ID
         status: Component status (PENDING, RUNNING, COMPLETED, FAILED)
         component_name: Optional component display name
         component_type: Optional component type/class name
         error_message: Optional error message if failed
         output_data: Optional output data if completed
-        execution_time: Optional execution time in seconds
-        execution_id: Optional execution_id (defaults to run_id, used for database column)
         
     Returns:
         ComponentExecutionStatusTable instance
@@ -57,26 +55,10 @@ async def update_component_status(
     database_service = get_db_service()
     
     async with database_service.with_session() as session:
-        # Find the execution to get its execution_id (may differ from run_id for old records)
-        execution = None
-        stmt = select(WorkflowExecutionTable).where(WorkflowExecutionTable.run_id == run_id)
-        result = await session.exec(stmt)
-        execution = result.first()
-        
-        # If not found by run_id, try by execution_id (backward compatibility)
-        if not execution:
-            stmt = select(WorkflowExecutionTable).where(WorkflowExecutionTable.execution_id == run_id)
-            result = await session.exec(stmt)
-            execution = result.first()
-        
-        # Use execution's execution_id if found, otherwise use run_id
-        # For new records, execution_id = run_id, but for old records they may differ
-        execution_id_to_use = execution.execution_id if execution else (execution_id or run_id)
-        
-        # Check if component status already exists - query by execution_id (database column)
+        # Check if component status already exists
         result = await session.exec(
             select(ComponentExecutionStatusTable).where(
-                ComponentExecutionStatusTable.execution_id == execution_id_to_use,
+                ComponentExecutionStatusTable.execution_id == execution_id,
                 ComponentExecutionStatusTable.component_id == component_id,
             )
         )
@@ -93,13 +75,6 @@ async def update_component_status(
                 component_status.started_at = now
             elif status in ("COMPLETED", "FAILED"):
                 component_status.completed_at = now
-                # Use execution_time to calculate accurate started_at if provided
-                if execution_time is not None and execution_time > 0:
-                    from datetime import timedelta
-                    component_status.started_at = now - timedelta(seconds=execution_time)
-                elif not component_status.started_at:
-                    # Fallback: if started_at was never set, set it to completed_at (0ms duration)
-                    component_status.started_at = now
                 if output_data:
                     component_status.output_data = output_data
                 if error_message:
@@ -114,25 +89,15 @@ async def update_component_status(
             await session.refresh(component_status)
         else:
             # Create new record
-            # Calculate started_at based on execution_time if provided
-            started_at = None
-            if status == "RUNNING":
-                started_at = now
-            elif status in ("COMPLETED", "FAILED"):
-                if execution_time is not None and execution_time > 0:
-                    from datetime import timedelta
-                    started_at = now - timedelta(seconds=execution_time)
-                # If no execution_time, started_at remains None (will show 0ms duration)
-            
             component_status = ComponentExecutionStatusTable(
                 id=uuid4(),
-                execution_id=execution_id_to_use,  # Database column (use execution's execution_id)
+                execution_id=execution_id,
                 run_id=run_id,
                 component_id=component_id,
                 component_name=component_name,
                 component_type=component_type,
                 status=status,
-                started_at=started_at,
+                started_at=now if status == "RUNNING" else None,
                 completed_at=now if status in ("COMPLETED", "FAILED") else None,
                 error_message=error_message,
                 output_data=output_data,
@@ -270,6 +235,7 @@ def save_runtime_output_sync(
 
 
 def update_component_status_sync(
+    execution_id: str,
     run_id: str,
     component_id: str,
     status: str,
@@ -277,7 +243,6 @@ def update_component_status_sync(
     component_type: str | None = None,
     error_message: str | None = None,
     output_data: dict[str, Any] | None = None,
-    execution_time: float | None = None,
 ) -> None:
     """
     Synchronous wrapper for update_component_status.
@@ -286,14 +251,14 @@ def update_component_status_sync(
     Uses asyncio.run() to create a new event loop, avoiding conflicts with existing async contexts.
     
     Args:
-        run_id: The workflow run identifier (same as Celery job ID)
+        execution_id: The workflow execution/job ID
+        run_id: The workflow run identifier
         component_id: The component/node ID
         status: Component status (PENDING, RUNNING, COMPLETED, FAILED)
         component_name: Optional component display name
         component_type: Optional component type/class name
         error_message: Optional error message if failed
         output_data: Optional output data if completed
-        execution_time: Optional execution time in seconds
     """
     import asyncio
     import logging
@@ -303,7 +268,7 @@ def update_component_status_sync(
     
     try:
         logger.info(
-            f"[COMPONENT_STATUS] Reporting status: run_id={run_id}, "
+            f"[COMPONENT_STATUS] Reporting status: execution_id={execution_id}, "
             f"component_id={component_id}, status={status}"
         )
         
@@ -323,7 +288,7 @@ def update_component_status_sync(
                 try:
                     return new_loop.run_until_complete(
                         update_component_status(
-                            execution_id=run_id,
+                            execution_id=execution_id,
                             run_id=run_id,
                             component_id=component_id,
                             status=status,
@@ -331,7 +296,6 @@ def update_component_status_sync(
                             component_type=component_type,
                             error_message=error_message,
                             output_data=output_data,
-                            execution_time=execution_time,
                         )
                     )
                 finally:
@@ -344,7 +308,7 @@ def update_component_status_sync(
             # No running loop - we can use asyncio.run() directly
             asyncio.run(
                 update_component_status(
-                    execution_id=run_id,
+                    execution_id=execution_id,
                     run_id=run_id,
                     component_id=component_id,
                     status=status,
@@ -352,26 +316,25 @@ def update_component_status_sync(
                     component_type=component_type,
                     error_message=error_message,
                     output_data=output_data,
-                    execution_time=execution_time,
                 )
             )
         
         logger.info(
-            f"[COMPONENT_STATUS] Successfully reported status: run_id={run_id}, "
+            f"[COMPONENT_STATUS] Successfully reported status: execution_id={execution_id}, "
             f"component_id={component_id}, status={status}"
         )
     except Exception as e:
         logger.error(
-            f"[COMPONENT_STATUS] Failed to report status: run_id={run_id}, "
+            f"[COMPONENT_STATUS] Failed to report status: execution_id={execution_id}, "
             f"component_id={component_id}, status={status}, error={str(e)}",
             exc_info=True
         )
         # Don't raise - we don't want to fail workflow execution if status reporting fails
 
 
-@router.get("/{run_id}/components")
+@router.get("/{execution_id}/components")
 async def get_component_statuses(
-    run_id: str,
+    execution_id: str,
     session: DbSession,
     current_user: CurrentActiveUser,
 ) -> dict[str, Any]:
@@ -379,33 +342,22 @@ async def get_component_statuses(
     Get all component execution statuses for a workflow execution.
     
     Args:
-        run_id: The workflow run identifier (same as Celery job ID)
+        execution_id: The workflow execution/job ID
         session: Database session
         current_user: Current authenticated user
         
     Returns:
         dict containing:
+        - execution_id: The execution ID
         - run_id: The run ID
         - components: List of component status objects
     """
-    # Verify execution exists - query by run_id first (primary identifier)
-    # Then try by execution_id if not found (for backward compatibility with old records where execution_id != run_id)
-    execution = None
-    stmt = select(WorkflowExecutionTable).where(WorkflowExecutionTable.run_id == run_id)
-    result = await session.exec(stmt)
-    execution = result.first()
-    
-    # If not found by run_id, try by execution_id (backward compatibility with old records)
-    # This handles cases where execution_id != run_id (from before the refactoring)
-    if not execution:
-        stmt = select(WorkflowExecutionTable).where(WorkflowExecutionTable.execution_id == run_id)
-        result = await session.exec(stmt)
-        execution = result.first()
-    
+    # Verify execution exists
+    execution = await session.get(WorkflowExecutionTable, execution_id)
     if not execution:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution with run_id {run_id} not found"
+            detail=f"Execution {execution_id} not found"
         )
     
     # Check user access to execution
@@ -415,10 +367,10 @@ async def get_component_statuses(
             detail="You don't have access to this execution"
         )
     
-    # Get all component statuses for this run - query by execution_id (run_id = execution_id)
+    # Get all component statuses for this execution
     result = await session.exec(
         select(ComponentExecutionStatusTable).where(
-            ComponentExecutionStatusTable.execution_id == run_id
+            ComponentExecutionStatusTable.execution_id == execution_id
         ).order_by(ComponentExecutionStatusTable.created_at)
     )
     components = result.all()
@@ -427,7 +379,7 @@ async def get_component_statuses(
     import logging
     logger = logging.getLogger(__name__)
     logger.info(
-        f"[COMPONENT_STATUS_API] get_component_statuses: run_id={run_id}, "
+        f"[COMPONENT_STATUS_API] get_component_statuses: execution_id={execution_id}, "
         f"found {len(components)} component statuses"
     )
     
@@ -439,13 +391,14 @@ async def get_component_statuses(
         )
     else:
         logger.warning(
-            f"[COMPONENT_STATUS_API] No component statuses found for run_id={run_id}. "
+            f"[COMPONENT_STATUS_API] No component statuses found for execution_id={execution_id}. "
             f"This could mean: 1) Workflow failed before components could report, 2) Component status reporting failed, "
             f"3) This is an old execution from before component status reporting was implemented"
         )
     
     return {
-        "run_id": run_id,
+        "execution_id": execution_id,
+        "run_id": execution.run_id,
         "components": [
             {
                 "component_id": comp.component_id,
@@ -454,11 +407,6 @@ async def get_component_statuses(
                 "status": comp.status,
                 "started_at": comp.started_at.isoformat() if comp.started_at else None,
                 "completed_at": comp.completed_at.isoformat() if comp.completed_at else None,
-                "execution_time": (
-                    (comp.completed_at - comp.started_at).total_seconds()
-                    if comp.started_at and comp.completed_at
-                    else None
-                ),
                 "error_message": comp.error_message,
             }
             for comp in components
@@ -466,242 +414,9 @@ async def get_component_statuses(
     }
 
 
-@router.get("/{run_id}/stream")
-async def stream_component_statuses(
-    run_id: str,
-    session: DbSession,
-    current_user: CurrentActiveUser,
-):
-    """
-    Stream component execution statuses for a workflow execution via Server-Sent Events (SSE).
-    
-    This endpoint provides real-time component status updates, replacing the need for
-    client-side polling. It streams updates as they happen in the database.
-    
-    Args:
-        run_id: The workflow run identifier (same as Celery job ID)
-        session: Database session
-        current_user: Current authenticated user
-        
-    Returns:
-        StreamingResponse with Server-Sent Events containing component status updates
-    """
-    # Verify execution exists and user has access
-    execution = None
-    stmt = select(WorkflowExecutionTable).where(WorkflowExecutionTable.run_id == run_id)
-    result = await session.exec(stmt)
-    execution = result.first()
-    
-    if not execution:
-        stmt = select(WorkflowExecutionTable).where(WorkflowExecutionTable.execution_id == run_id)
-        result = await session.exec(stmt)
-        execution = result.first()
-    
-    if not execution:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution with run_id {run_id} not found"
-        )
-    
-    if current_user and execution.user_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You don't have access to this execution"
-        )
-    
-    execution_id_to_query = execution.execution_id if execution else run_id
-    
-    async def generate_status_stream():
-        """Generator that yields SSE events with component status updates."""
-        last_known_statuses = {}
-        database_service = get_db_service()
-        initial_state_sent = False
-        
-        try:
-            while True:
-                # Use a new session for each query to avoid connection issues
-                async with database_service.with_session() as db_session:
-                    # Refresh execution status
-                    execution_refreshed = await db_session.get(WorkflowExecutionTable, execution_id_to_query)
-                    if not execution_refreshed:
-                        # Try by run_id
-                        stmt = select(WorkflowExecutionTable).where(WorkflowExecutionTable.run_id == run_id)
-                        result = await db_session.exec(stmt)
-                        execution_refreshed = result.first()
-                    
-                    if not execution_refreshed:
-                        yield f"event: error\n"
-                        yield f"data: {json.dumps({'error': 'Execution not found'})}\n\n"
-                        break
-                    
-                    # Get current component statuses
-                    result = await db_session.exec(
-                        select(ComponentExecutionStatusTable).where(
-                            ComponentExecutionStatusTable.execution_id == execution_id_to_query
-                        ).order_by(ComponentExecutionStatusTable.created_at)
-                    )
-                    components = result.all()
-                    
-                    # Send initial state immediately when client connects (if not sent yet)
-                    # CRITICAL: Always send initial state, even if job is already completed.
-                    # This ensures clients that connect after the job completes still get the data.
-                    if not initial_state_sent:
-                        status_data = {
-                            "run_id": run_id,
-                            "components": [
-                                {
-                                    "component_id": comp.component_id,
-                                    "component_name": comp.component_name,
-                                    "component_type": comp.component_type,
-                                    "status": comp.status,
-                                    "started_at": comp.started_at.isoformat() if comp.started_at else None,
-                                    "completed_at": comp.completed_at.isoformat() if comp.completed_at else None,
-                                    "execution_time": (
-                                        (comp.completed_at - comp.started_at).total_seconds()
-                                        if comp.started_at and comp.completed_at
-                                        else None
-                                    ),
-                                    "error_message": comp.error_message,
-                                }
-                                for comp in components
-                            ],
-                        }
-                        yield f"data: {json.dumps(status_data)}\n\n"
-                        # Initialize last_known_statuses with current state
-                        last_known_statuses = {
-                            comp.component_id: {
-                                "status": comp.status,
-                                "updated_at": comp.updated_at.isoformat() if comp.updated_at else None,
-                            }
-                            for comp in components
-                        }
-                        initial_state_sent = True
-                    
-                    # Check if execution is complete
-                    if execution_refreshed.status in ("COMPLETED", "FAILED", "CANCELLED"):
-                        # If we just sent the initial state and job is already complete, we can end immediately
-                        # Otherwise, send final update with all components to ensure we have the latest state
-                        if initial_state_sent and components:
-                            # Re-fetch components to get latest state (in case statuses changed)
-                            result = await db_session.exec(
-                                select(ComponentExecutionStatusTable).where(
-                                    ComponentExecutionStatusTable.execution_id == execution_id_to_query
-                                ).order_by(ComponentExecutionStatusTable.created_at)
-                            )
-                            components = result.all()
-                            
-                            # Only send update if there are changes or if we haven't sent initial state yet
-                            # (initial state was already sent above, so this is just to ensure final state)
-                            status_data = {
-                                "run_id": run_id,
-                                "components": [
-                                    {
-                                        "component_id": comp.component_id,
-                                        "component_name": comp.component_name,
-                                        "component_type": comp.component_type,
-                                        "status": comp.status,
-                                        "started_at": comp.started_at.isoformat() if comp.started_at else None,
-                                        "completed_at": comp.completed_at.isoformat() if comp.completed_at else None,
-                                        "execution_time": (
-                                            (comp.completed_at - comp.started_at).total_seconds()
-                                            if comp.started_at and comp.completed_at
-                                            else None
-                                        ),
-                                        "error_message": comp.error_message,
-                                    }
-                                    for comp in components
-                                ],
-                            }
-                            yield f"data: {json.dumps(status_data)}\n\n"
-                        
-                        yield f"event: end\n"
-                        yield f"data: {json.dumps({'status': execution_refreshed.status})}\n\n"
-                        break
-                    
-                    # Get current component statuses (ordered by updated_at for change detection)
-                    result = await db_session.exec(
-                        select(ComponentExecutionStatusTable).where(
-                            ComponentExecutionStatusTable.execution_id == execution_id_to_query
-                        ).order_by(ComponentExecutionStatusTable.updated_at.desc())
-                    )
-                    components = result.all()
-                    
-                    # Check for changes (only after initial state sent)
-                    if initial_state_sent:
-                        current_statuses = {
-                            comp.component_id: {
-                                "status": comp.status,
-                                "updated_at": comp.updated_at.isoformat() if comp.updated_at else None,
-                            }
-                            for comp in components
-                        }
-                        
-                        # Find changed or new components
-                        changed_components = []
-                        for comp in components:
-                            comp_id = comp.component_id
-                            comp_status = comp.status
-                            
-                            # Check if this is a new component or status changed
-                            if comp_id not in last_known_statuses:
-                                changed_components.append(comp)
-                            elif last_known_statuses[comp_id]["status"] != comp_status:
-                                changed_components.append(comp)
-                        
-                        # If there are changes, send update
-                        if changed_components:
-                            status_data = {
-                                "run_id": run_id,
-                                "components": [
-                                    {
-                                        "component_id": comp.component_id,
-                                        "component_name": comp.component_name,
-                                        "component_type": comp.component_type,
-                                        "status": comp.status,
-                                        "started_at": comp.started_at.isoformat() if comp.started_at else None,
-                                        "completed_at": comp.completed_at.isoformat() if comp.completed_at else None,
-                                        "execution_time": (
-                                            (comp.completed_at - comp.started_at).total_seconds()
-                                            if comp.started_at and comp.completed_at
-                                            else None
-                                        ),
-                                        "error_message": comp.error_message,
-                                    }
-                                    for comp in changed_components
-                                ],
-                            }
-                            
-                            yield f"data: {json.dumps(status_data)}\n\n"
-                            # Update last_known_statuses with current state
-                            last_known_statuses = current_statuses
-                
-                # Wait before next check (polling interval)
-                await asyncio.sleep(0.5)  # Check every 500ms for real-time updates
-                
-        except asyncio.CancelledError:
-            # Client disconnected
-            pass
-        except Exception as e:
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.error(f"Error in status stream for run_id={run_id}: {e}", exc_info=True)
-            yield f"event: error\n"
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
-    
-    return StreamingResponse(
-        generate_status_stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",  # Disable nginx buffering
-        }
-    )
-
-
-@router.get("/{run_id}/components/{component_id}")
+@router.get("/{execution_id}/components/{component_id}")
 async def get_component_status(
-    run_id: str,
+    execution_id: str,
     component_id: str,
     session: DbSession,
     current_user: CurrentActiveUser,
@@ -710,7 +425,7 @@ async def get_component_status(
     Get status for a specific component in a workflow execution.
     
     Args:
-        run_id: The workflow run identifier (same as Celery job ID)
+        execution_id: The workflow execution/job ID
         component_id: The component/node ID
         session: Database session
         current_user: Current authenticated user
@@ -718,23 +433,12 @@ async def get_component_status(
     Returns:
         dict containing component status information
     """
-    # Verify execution exists - query by run_id first (primary identifier)
-    # Then try by execution_id if not found (for backward compatibility)
-    execution = None
-    stmt = select(WorkflowExecutionTable).where(WorkflowExecutionTable.run_id == run_id)
-    result = await session.exec(stmt)
-    execution = result.first()
-    
-    # If not found by run_id, try by execution_id (backward compatibility with old records)
-    if not execution:
-        stmt = select(WorkflowExecutionTable).where(WorkflowExecutionTable.execution_id == run_id)
-        result = await session.exec(stmt)
-        execution = result.first()
-    
+    # Verify execution exists
+    execution = await session.get(WorkflowExecutionTable, execution_id)
     if not execution:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution with run_id {run_id} not found"
+            detail=f"Execution {execution_id} not found"
         )
     
     # Check user access to execution
@@ -744,12 +448,10 @@ async def get_component_status(
             detail="You don't have access to this execution"
         )
     
-    # Get component status - use execution's execution_id (may differ from run_id for old records)
-    execution_id_to_query = execution.execution_id if execution else run_id
-    
+    # Get component status
     result = await session.exec(
         select(ComponentExecutionStatusTable).where(
-            ComponentExecutionStatusTable.execution_id == execution_id_to_query,
+            ComponentExecutionStatusTable.execution_id == execution_id,
             ComponentExecutionStatusTable.component_id == component_id,
         )
     )
@@ -758,22 +460,18 @@ async def get_component_status(
     if not component_status:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Component {component_id} not found in run {run_id}"
+            detail=f"Component {component_id} not found in execution {execution_id}"
         )
     
     return {
-        "run_id": run_id,
+        "execution_id": execution_id,
+        "run_id": execution.run_id,
         "component_id": component_status.component_id,
         "component_name": component_status.component_name,
         "component_type": component_status.component_type,
         "status": component_status.status,
         "started_at": component_status.started_at.isoformat() if component_status.started_at else None,
         "completed_at": component_status.completed_at.isoformat() if component_status.completed_at else None,
-        "execution_time": (
-            (component_status.completed_at - component_status.started_at).total_seconds()
-            if component_status.started_at and component_status.completed_at
-            else None
-        ),
         "error_message": component_status.error_message,
         "output_data": component_status.output_data,
     }
@@ -820,9 +518,9 @@ async def save_runtime_output_endpoint(
         )
 
 
-@router.post("/{run_id}/retroactive-extract")
+@router.post("/{execution_id}/retroactive-extract")
 async def retroactive_extract_component_statuses(
-    run_id: str,
+    execution_id: str,
     session: DbSession,
     current_user: CurrentActiveUser,
 ) -> dict[str, Any]:
@@ -834,13 +532,13 @@ async def retroactive_extract_component_statuses(
     as component statuses.
     
     Args:
-        run_id: The workflow run identifier (same as Celery job ID)
+        execution_id: The workflow execution/job ID
         session: Database session
         current_user: Current authenticated user
         
     Returns:
         dict containing:
-        - run_id: The run ID
+        - execution_id: The execution ID
         - extracted_count: Number of component statuses extracted and saved
         - components: List of extracted component statuses
     """
@@ -850,12 +548,12 @@ async def retroactive_extract_component_statuses(
     
     logger = logging.getLogger(__name__)
     
-    # Verify execution exists - query by execution_id (run_id = execution_id)
-    execution = await session.get(WorkflowExecutionTable, run_id)
+    # Verify execution exists
+    execution = await session.get(WorkflowExecutionTable, execution_id)
     if not execution:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution with run_id {run_id} not found"
+            detail=f"Execution {execution_id} not found"
         )
     
     # Check user access to execution
@@ -869,25 +567,23 @@ async def retroactive_extract_component_statuses(
     if execution.status != "FAILED":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Execution with run_id {run_id} is not in FAILED status (current: {execution.status})"
+            detail=f"Execution {execution_id} is not in FAILED status (current: {execution.status})"
         )
     
-    # Check if component statuses already exist - use execution's execution_id
-    execution_id_to_query = execution.execution_id if execution else run_id
-    
+    # Check if component statuses already exist
     existing_result = await session.exec(
         select(ComponentExecutionStatusTable).where(
-            ComponentExecutionStatusTable.execution_id == execution_id_to_query
+            ComponentExecutionStatusTable.execution_id == execution_id
         )
     )
     existing_components = existing_result.all()
     
     if len(existing_components) > 0:
         logger.info(
-            f"[RETROACTIVE_EXTRACT] Execution {run_id} already has {len(existing_components)} component statuses, skipping extraction"
+            f"[RETROACTIVE_EXTRACT] Execution {execution_id} already has {len(existing_components)} component statuses, skipping extraction"
         )
         return {
-            "run_id": run_id,
+            "execution_id": execution_id,
             "extracted_count": 0,
             "message": f"Execution already has {len(existing_components)} component statuses",
             "components": [],
@@ -903,12 +599,12 @@ async def retroactive_extract_component_statuses(
     
     if not is_meaningful_error:
         logger.warning(
-            f"[RETROACTIVE_EXTRACT] Execution {run_id} has no meaningful error message: {error_msg[:100]}. "
+            f"[RETROACTIVE_EXTRACT] Execution {execution_id} has no meaningful error message: {error_msg[:100]}. "
             f"Will attempt to extract all components from flow and mark as failed."
         )
         # Don't return early - continue to extract all components from flow
     
-    logger.info(f"[RETROACTIVE_EXTRACT] Extracting component statuses from error message for execution: {run_id}")
+    logger.info(f"[RETROACTIVE_EXTRACT] Extracting component statuses from error message for execution: {execution_id}")
     logger.info(f"[RETROACTIVE_EXTRACT] Error message (first 500 chars): {error_msg[:500]}")
     
     # Get flow data to map component names to vertex IDs
@@ -920,9 +616,9 @@ async def retroactive_extract_component_statuses(
     flow = flow_result.first()
     
     if not flow:
-        logger.warning(f"[RETROACTIVE_EXTRACT] Flow {execution.flow_id} not found for execution {run_id}")
+        logger.warning(f"[RETROACTIVE_EXTRACT] Flow {execution.flow_id} not found for execution {execution_id}")
         return {
-            "run_id": run_id,
+            "execution_id": execution_id,
             "extracted_count": 0,
             "message": "Flow not found",
             "components": [],
@@ -1014,9 +710,9 @@ async def retroactive_extract_component_statuses(
             logger.info(f"[RETROACTIVE_EXTRACT] Extracted {len(failed_components)} components from flow data")
     
     if not failed_components:
-        logger.warning(f"[RETROACTIVE_EXTRACT] No component names found in error message or flow data for execution {run_id}")
+        logger.warning(f"[RETROACTIVE_EXTRACT] No component names found in error message or flow data for execution {execution_id}")
         return {
-            "run_id": run_id,
+            "execution_id": execution_id,
             "extracted_count": 0,
             "message": "No component names found in error message or flow data",
             "components": [],
@@ -1043,10 +739,10 @@ async def retroactive_extract_component_statuses(
             if not vertex_id:
                 vertex_id = component_name
             
-            # Check if component status already exists (shouldn't, but check anyway) - query by execution_id (run_id = execution_id)
+            # Check if component status already exists (shouldn't, but check anyway)
             existing = await session.exec(
                 select(ComponentExecutionStatusTable).where(
-                    ComponentExecutionStatusTable.execution_id == run_id,
+                    ComponentExecutionStatusTable.execution_id == execution_id,
                     ComponentExecutionStatusTable.component_id == vertex_id,
                 )
             )
@@ -1055,13 +751,11 @@ async def retroactive_extract_component_statuses(
                 continue
             
             # Create component status
-            # Use execution's execution_id (may differ from run_id for old records)
-            execution_id_to_use = execution.execution_id if execution else run_id
             now = datetime.now(timezone.utc)
             component_status = ComponentExecutionStatusTable(
                 id=uuid4(),
-                execution_id=execution_id_to_use,  # Database column (use execution's execution_id)
-                run_id=run_id,
+                execution_id=execution_id,
+                run_id=execution.run_id,
                 component_id=vertex_id,
                 component_name=component_name,
                 component_type=component_name if component_name.endswith("Component") else None,
@@ -1086,10 +780,10 @@ async def retroactive_extract_component_statuses(
     # Commit all changes
     await session.commit()
     
-    logger.info(f"[RETROACTIVE_EXTRACT] Saved {saved_count}/{len(failed_components)} component statuses for execution {run_id}")
+    logger.info(f"[RETROACTIVE_EXTRACT] Saved {saved_count}/{len(failed_components)} component statuses for execution {execution_id}")
     
     return {
-        "run_id": run_id,
+        "execution_id": execution_id,
         "extracted_count": saved_count,
         "message": f"Extracted and saved {saved_count} component statuses",
         "components": saved_components,
@@ -1100,6 +794,7 @@ async def save_workflow_error(
     flow_id: str,
     run_id: str,
     error_message: str,
+    execution_id: str | None = None,
     component_id: str | None = None,
     component_name: str | None = None,
     component_type: str | None = None,
@@ -1116,8 +811,9 @@ async def save_workflow_error(
     
     Args:
         flow_id: Workflow ID
-        run_id: Run identifier (same as Celery job ID)
+        run_id: Run/session ID
         error_message: Error message
+        execution_id: Optional execution/job ID
         component_id: Optional component ID where error occurred
         component_name: Optional component display name
         component_type: Optional component type/class name
@@ -1135,7 +831,7 @@ async def save_workflow_error(
         error = WorkflowErrorTable(
             flow_id=flow_id,
             run_id=run_id,
-            execution_id=run_id,  # Use run_id as execution_id (database schema requirement)
+            execution_id=execution_id,
             component_id=component_id,
             component_name=component_name,
             component_type=component_type,
@@ -1157,6 +853,7 @@ def save_workflow_error_sync(
     flow_id: str,
     run_id: str,
     error_message: str,
+    execution_id: str | None = None,
     component_id: str | None = None,
     component_name: str | None = None,
     component_type: str | None = None,
@@ -1187,7 +884,7 @@ def save_workflow_error_sync(
                     flow_id=flow_id,
                     run_id=run_id,
                     error_message=error_message,
-                    execution_id=run_id,
+                    execution_id=execution_id,
                     component_id=component_id,
                     component_name=component_name,
                     component_type=component_type,

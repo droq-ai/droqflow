@@ -389,43 +389,6 @@ class Vertex:
     ) -> None:
         """Initiate the build process."""
         await logger.adebug(f"Building {self.display_name}")
-        
-        # Get run_id from graph for background mode status reporting
-        # Background mode: run_id is set via graph.set_run_id() and graph.session_id
-        # Playground mode: run_id is None, no status reporting needed
-        run_id = None
-        if self.graph:
-            # Try session_id first (set in background mode)
-            if hasattr(self.graph, "session_id") and self.graph.session_id:
-                run_id = self.graph.session_id
-            # Try _run_id (set via set_run_id())
-            elif hasattr(self.graph, "_run_id") and self.graph._run_id:
-                run_id = self.graph._run_id
-            # Try context (set in background mode)
-            elif hasattr(self.graph, "_context") and self.graph._context:
-                try:
-                    if hasattr(self.graph._context, "run_id"):
-                        run_id = self.graph._context.run_id
-                    elif isinstance(self.graph._context, dict):
-                        run_id = self.graph._context.get("run_id")
-                except Exception:
-                    pass
-        
-        # Report PENDING status when build starts (only for background mode)
-        if run_id:
-            try:
-                from langflow.api.v1.component_status import update_component_status_sync
-                await logger.adebug(f"[COMPONENT_STATUS] Reporting PENDING for {self.display_name} (id={self.id}), run_id={run_id}")
-                update_component_status_sync(
-                    run_id=run_id,
-                    component_id=self.id,
-                    status="PENDING",
-                    component_name=self.display_name,
-                    component_type=self.vertex_type,
-                )
-            except Exception as e:
-                await logger.awarning(f"Failed to report PENDING status for {self.display_name}: {e}", exc_info=True)
-        
         await self._build_each_vertex_in_params_dict()
 
         if self.base_type is None:
@@ -442,90 +405,16 @@ class Vertex:
                 self.custom_component.set_event_manager(event_manager)
             custom_params = initialize.loading.get_params(self.params)
 
-        # Report RUNNING status before execution (only for background mode)
-        if run_id:
-            try:
-                from langflow.api.v1.component_status import update_component_status_sync
-                await logger.adebug(f"[COMPONENT_STATUS] Reporting RUNNING for {self.display_name} (id={self.id}), run_id={run_id}")
-                update_component_status_sync(
-                    run_id=run_id,
-                    component_id=self.id,
-                    status="RUNNING",
-                    component_name=self.display_name,
-                    component_type=self.vertex_type,
-                )
-            except Exception as e:
-                await logger.awarning(f"Failed to report RUNNING status for {self.display_name}: {e}", exc_info=True)
-        
-        # Track execution start time for calculating execution_time
-        import time
-        execution_start_time = time.time()
-        execution_time = None
-        
-        try:
-            await self._build_results(
-                custom_component=custom_component,
-                custom_params=custom_params,
-                fallback_to_env_vars=fallback_to_env_vars,
-                base_type=self.base_type,
-            )
+        await self._build_results(
+            custom_component=custom_component,
+            custom_params=custom_params,
+            fallback_to_env_vars=fallback_to_env_vars,
+            base_type=self.base_type,
+        )
 
-            self._validate_built_object()
+        self._validate_built_object()
 
-            self.built = True
-            
-            # Calculate execution time
-            execution_time = time.time() - execution_start_time
-            
-            # Report COMPLETED status with execution_time (only for background mode)
-            if run_id:
-                try:
-                    from langflow.api.v1.component_status import update_component_status_sync
-                    # Try to get execution_time from component if available (from executor response)
-                    if custom_component and hasattr(custom_component, "_last_execution_time"):
-                        execution_time = getattr(custom_component, "_last_execution_time", execution_time)
-                    
-                    await logger.adebug(
-                        f"[COMPONENT_STATUS] Reporting COMPLETED for {self.display_name} (id={self.id}), "
-                        f"run_id={run_id}, execution_time={execution_time}"
-                    )
-                    update_component_status_sync(
-                        run_id=run_id,
-                        component_id=self.id,
-                        status="COMPLETED",
-                        component_name=self.display_name,
-                        component_type=self.vertex_type,
-                        execution_time=execution_time,
-                    )
-                except Exception as e:
-                    await logger.awarning(f"Failed to report COMPLETED status for {self.display_name}: {e}", exc_info=True)
-        except Exception as e:
-            # Calculate execution time even on failure
-            execution_time = time.time() - execution_start_time
-            
-            # Report FAILED status with error message (only for background mode)
-            if run_id:
-                try:
-                    from langflow.api.v1.component_status import update_component_status_sync
-                    error_message = str(e)
-                    await logger.adebug(
-                        f"[COMPONENT_STATUS] Reporting FAILED for {self.display_name} (id={self.id}), "
-                        f"run_id={run_id}, error={error_message[:100]}"
-                    )
-                    update_component_status_sync(
-                        run_id=run_id,
-                        component_id=self.id,
-                        status="FAILED",
-                        component_name=self.display_name,
-                        component_type=self.vertex_type,
-                        error_message=error_message,
-                        execution_time=execution_time,
-                    )
-                except Exception as status_err:
-                    await logger.awarning(f"Failed to report FAILED status for {self.display_name}: {status_err}", exc_info=True)
-            
-            # Re-raise the original exception
-            raise
+        self.built = True
 
     def extract_messages_from_artifacts(self, artifacts: dict[str, Any]) -> list[dict]:
         """Extracts messages from the artifacts.

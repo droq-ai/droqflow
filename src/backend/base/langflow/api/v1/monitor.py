@@ -215,6 +215,7 @@ async def get_runtime_output(
     session: DbSession,
     current_user: Annotated[User, Depends(get_current_active_user)],
     session_id: Annotated[str | None, Query()] = None,
+    execution_id: Annotated[str | None, Query()] = None,  # Optional execution_id to filter by specific execution
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict:
     """Get runtime output data from workflow executions.
@@ -242,15 +243,21 @@ async def get_runtime_output(
     try:
         import os
         import json
-        import logging
         from datetime import datetime, timezone
         from urllib.parse import unquote
         
-        # Initialize logger early to avoid UnboundLocalError
-        logger = logging.getLogger(__name__)
-        
-        # Use session_id directly (it's the run_id)
+        # If execution_id is provided, get the run_id from the execution record
+        # This ensures we're querying for the correct execution's messages
         actual_session_id = session_id
+        if execution_id:
+            try:
+                execution = await session.get(WorkflowExecutionTable, execution_id)
+                if execution and execution.run_id:
+                    # Use the run_id from the execution as session_id
+                    actual_session_id = execution.run_id
+            except Exception:
+                # If execution not found, continue with provided session_id
+                pass
         
         # First, get messages from database (MessageTable)
         stmt = select(MessageTable).where(MessageTable.flow_id == flow_id)
@@ -293,22 +300,17 @@ async def get_runtime_output(
             from urllib.parse import unquote
             decoded_session_id = unquote(actual_session_id)
             # First try to get messages for the specific session_id
-            # Increase limit to ensure we get all components' outputs, not just the first N
             runtime_output_stmt_filtered = runtime_output_stmt.where(RuntimeOutputTable.run_id == decoded_session_id)
-            runtime_output_stmt_filtered = runtime_output_stmt_filtered.order_by(col(RuntimeOutputTable.created_at).desc()).limit(max(limit, 100))  # Ensure we get at least 100 items
+            runtime_output_stmt_filtered = runtime_output_stmt_filtered.order_by(col(RuntimeOutputTable.created_at).desc()).limit(limit)
             runtime_outputs_filtered = await session.exec(runtime_output_stmt_filtered)
             runtime_output_list = list(runtime_outputs_filtered)
-            
-            # Log component IDs found to debug missing outputs
-            component_ids_found = [r.component_id for r in runtime_output_list if r.component_id]
-            logger.warning(f"[RUNTIME-OUTPUT] Found {len(runtime_output_list)} runtime outputs for session_id={decoded_session_id}, component_ids: {component_ids_found}")
             
             # If no messages found for this session_id, get the most recent messages for this flow_id
             # This handles the case where data was saved with a different run_id (e.g., from a previous execution)
             if not runtime_output_list:
                 logger.warning(f"[RUNTIME-OUTPUT] No messages found for session_id={decoded_session_id}, fetching most recent for flow_id={flow_id}")
                 runtime_output_stmt_recent = select(RuntimeOutputTable).where(RuntimeOutputTable.flow_id == str(flow_id))
-                runtime_output_stmt_recent = runtime_output_stmt_recent.order_by(col(RuntimeOutputTable.created_at).desc()).limit(max(limit, 100))
+                runtime_output_stmt_recent = runtime_output_stmt_recent.order_by(col(RuntimeOutputTable.created_at).desc()).limit(limit)
                 runtime_outputs_recent = await session.exec(runtime_output_stmt_recent)
                 runtime_output_list = list(runtime_outputs_recent)
         else:
@@ -442,18 +444,13 @@ async def get_runtime_output(
                 seen_keys.add(key)
                 unique_messages.append(item)
         
-        # Limit to requested count (but keep all unique messages if we have fewer than limit)
-        # This ensures we don't cut off later components like DFX Embeddings
-        limited_messages = unique_messages[:limit] if len(unique_messages) > limit else unique_messages
-        
-        # Log what we're returning
-        component_ids_in_output = [item["msg"].get("component_id") for item in limited_messages if item["msg"].get("component_id")]
-        logger.warning(f"[RUNTIME-OUTPUT] Returning {len(limited_messages)} messages (limit={limit}), component_ids: {component_ids_in_output}")
+        # Limit to requested count
+        unique_messages = unique_messages[:limit]
         
         # Extract output data from messages
         # Include ALL messages from NATS stream to show complete component execution data
         output_data = []
-        for item in limited_messages:
+        for item in unique_messages:
             try:
                 msg = item["msg"]
                 source = item["source"]
@@ -534,7 +531,6 @@ async def get_runtime_output(
                         "timestamp": nats_msg.get("timestamp"),
                         "category": nats_msg.get("category", "runtime_output"),
                         "component_id": nats_msg.get("component_id"),
-                        "execution_time": nats_msg.get("execution_time"),  # Include execution_time from RuntimeOutputTable
                     })
             except Exception as e:
                 logger.error(f"[RUNTIME-OUTPUT] Error processing message: {e}")
@@ -563,6 +559,7 @@ async def get_workflow_errors(
     session: DbSession,
     current_user: Annotated[User, Depends(get_current_active_user)],
     run_id: str | None = Query(None, description="Optional run/session ID to filter by"),
+    execution_id: str | None = Query(None, description="Optional execution/job ID to filter by"),
     limit: int = Query(100, ge=1, le=1000, description="Maximum number of errors to return"),
 ) -> dict:
     """Get workflow execution errors for analysis.
@@ -572,7 +569,8 @@ async def get_workflow_errors(
     
     Args:
         flow_id: The workflow/flow ID
-        run_id: Optional run ID to filter by
+        run_id: Optional session ID (run_id) to filter by
+        execution_id: Optional execution/job ID to filter by
         limit: Maximum number of errors to return (1-1000)
         session: Database session
         current_user: Current authenticated user
@@ -581,6 +579,7 @@ async def get_workflow_errors(
         dict containing:
         - flow_id: The flow identifier
         - run_id: Run ID if provided
+        - execution_id: Execution ID if provided
         - errors: List of error records
         - count: Number of errors returned
     """
@@ -589,6 +588,9 @@ async def get_workflow_errors(
         
         if run_id:
             stmt = stmt.where(WorkflowErrorTable.run_id == run_id)
+        
+        if execution_id:
+            stmt = stmt.where(WorkflowErrorTable.execution_id == execution_id)
         
         # Order by created_at descending (most recent first)
         stmt = stmt.order_by(col(WorkflowErrorTable.created_at).desc()).limit(limit)
@@ -599,11 +601,13 @@ async def get_workflow_errors(
         return {
             "flow_id": flow_id,
             "run_id": run_id,
+            "execution_id": execution_id,
             "errors": [
                 {
                     "id": str(error.id),
                     "flow_id": error.flow_id,
                     "run_id": error.run_id,
+                    "execution_id": error.execution_id,
                     "component_id": error.component_id,
                     "component_name": error.component_name,
                     "component_type": error.component_type,

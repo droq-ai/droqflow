@@ -264,7 +264,7 @@ services:
       - LANGFLOW_REDIS_HOST=redis
       - LANGFLOW_REDIS_PORT=6379
       # OpenAI configuration
-      - OPENAI_API_KEY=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
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
     volumes:
       - langflow-data:/app/langflow-data

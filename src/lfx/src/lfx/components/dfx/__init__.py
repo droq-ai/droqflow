@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from lfx.components.dfx.export_embeddings import DFXExportEmbeddingsDataComponent
     from lfx.components.dfx.merge import DFXMergeComponent
     from lfx.components.dfx.split import DFXSplitComponent
-    from lfx.components.dfx.llmlingua import LLMLinguaComponent
 
 _dynamic_imports = {
     "DFXMultiplyComponent": "multiply",
@@ -24,7 +23,6 @@ _dynamic_imports = {
     "DFXExportEmbeddingsDataComponent": "export_embeddings",
     "DFXMergeComponent": "merge",
     "DFXSplitComponent": "split",
-    "LLMLinguaComponent": "llmlingua",
 }
 
 __all__ = [
@@ -33,7 +31,6 @@ __all__ = [
     "DFXExportEmbeddingsDataComponent",
     "DFXMergeComponent",
     "DFXSplitComponent",
-    "LLMLinguaComponent",
 ]
 
 

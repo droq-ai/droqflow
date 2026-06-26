@@ -38,13 +38,15 @@ def execute_workflow_job(
     user_id: str,
     input_request_data: dict[str, Any],
     context_data: dict[str, Any] | None,
+    run_id: str,
+    job_id: str = "",  # Optional, will use self.request.id if not provided
 ) -> dict[str, Any]:
     """
     Celery job that executes a workflow in the background.
     
     This function executes the EXACT same code path as the HTTP endpoint,
     ensuring identical execution behavior. The job runs asynchronously
-    and can be monitored via the run_id (which is the Celery task ID).
+    and can be monitored via the job_id.
     
     Args:
         self: Celery task instance (bound task)
@@ -52,19 +54,22 @@ def execute_workflow_job(
         user_id: UUID of the user executing the flow
         input_request_data: Serialized SimplifiedAPIRequest data
         context_data: Optional context data to pass to the workflow
+        run_id: Unique run identifier for this execution
+        job_id: Unique job identifier (Celery task ID), defaults to self.request.id
         
     Returns:
         dict containing execution results:
-        - run_id: The run identifier (Celery task ID)
+        - run_id: The run identifier
         - outputs: List of output data from the workflow
-        - session_id: Session ID (same as run_id)
+        - session_id: Session ID if applicable
         
     Raises:
         ValueError: If flow or user not found
         Exception: Any exception during workflow execution
     """
-    # Use Celery task ID as run_id - this is the single identifier for background executions
-    run_id = self.request.id
+    # Use Celery task ID if job_id not provided
+    if not job_id:
+        job_id = self.request.id
     
     database_service = get_db_service()
     execution_record: WorkflowExecutionTable | None = None
@@ -75,21 +80,21 @@ def execute_workflow_job(
         # Update job status to RUNNING
         async def update_to_running():
             async with database_service.with_session() as session:
-                execution = await session.get(WorkflowExecutionTable, run_id)
+                execution = await session.get(WorkflowExecutionTable, job_id)
                 if execution:
                     # Only update if not already in a terminal state (prevents overwriting)
                     if execution.status not in ("COMPLETED", "FAILED", "CANCELLED"):
                         execution.status = "RUNNING"
                         execution.started_at = datetime.now(timezone.utc)
                         await session.commit()
-                        logger.info(f"[JOB] Status updated to RUNNING: run_id={run_id}")
+                        logger.info(f"[JOB] Status updated to RUNNING: job_id={job_id}, run_id={run_id}")
                     else:
                         logger.warning(
                             f"[JOB] Not updating to RUNNING - already in terminal state: "
-                            f"run_id={run_id}, current_status={execution.status}"
+                            f"job_id={job_id}, current_status={execution.status}"
                         )
                 else:
-                    logger.warning(f"[JOB] Execution record not found for run_id={run_id} when updating to RUNNING")
+                    logger.warning(f"[JOB] Execution record not found for job_id={job_id} when updating to RUNNING")
         
         async_to_sync(update_to_running)()
         
@@ -118,46 +123,32 @@ def execute_workflow_job(
         
         flow, user = async_to_sync(get_flow_and_user)()
         
-        # Get execution record (should already exist from endpoint)
-        # The endpoint creates the execution record before enqueueing the Celery job
-        # If it doesn't exist, wait a bit and retry (race condition: endpoint might not have committed yet)
+        # Get or create execution record
         async def get_execution_record():
-            max_retries = 5
-            retry_delay = 0.2  # 200ms
-            
-            for attempt in range(max_retries):
-                async with database_service.with_session() as session:
-                    execution = await session.get(WorkflowExecutionTable, run_id)
-                    if execution:
-                        return execution
-                    
-                    # If not found and not last attempt, wait and retry
-                    if attempt < max_retries - 1:
-                        import asyncio
-                        await asyncio.sleep(retry_delay)
-                        logger.debug(
-                            f"[JOB] Execution record not found for run_id={run_id} (attempt {attempt + 1}/{max_retries}). "
-                            f"Retrying in {retry_delay}s..."
-                        )
-                    else:
-                        # Last attempt failed - this is an error condition
-                        logger.error(
-                            f"[JOB] Execution record not found for run_id={run_id} after {max_retries} attempts. "
-                            f"This should have been created by the endpoint before enqueueing the job."
-                        )
-                        raise ValueError(
-                            f"Execution record not found for run_id={run_id} after {max_retries} attempts. "
-                            f"The execution record should have been created by the endpoint."
-                        )
-            
-            # Should never reach here, but just in case
-            raise ValueError(f"Execution record not found for run_id={run_id}")
+            async with database_service.with_session() as session:
+                execution = await session.get(WorkflowExecutionTable, job_id)
+                if not execution:
+                    # Create if doesn't exist (should exist from endpoint)
+                    execution = WorkflowExecutionTable(
+                        execution_id=job_id,
+                        task_id=job_id,
+                        run_id=run_id,
+                        flow_id=UUID(flow_id),
+                        user_id=UUID(user_id),
+                        status="RUNNING",
+                        input_data=input_request_data,
+                        started_at=datetime.now(timezone.utc),
+                    )
+                    session.add(execution)
+                    await session.commit()
+                    await session.refresh(execution)
+                return execution
         
         execution_record = async_to_sync(get_execution_record)()
         
         # Reconstruct SimplifiedAPIRequest
         # IMPORTANT: Use run_id as session_id so runtime output can be queried by session_id
-        # This ensures the frontend can fetch runtime output using the run_id
+        # This ensures the frontend can fetch runtime output using the run_id from job status
         input_request_data_with_session = input_request_data.copy()
         if not input_request_data_with_session.get("session_id"):
             input_request_data_with_session["session_id"] = run_id
@@ -165,9 +156,10 @@ def execute_workflow_job(
         input_request = SimplifiedAPIRequest(**input_request_data_with_session)
         
         # Add execution context to context_data so graph can report component status
-        # Use run_id as the single identifier (no execution_id)
+        # This allows build_vertex to report component execution status to the backend
         execution_context = {
-            "run_id": run_id,  # Single identifier for all queries
+            "execution_id": job_id,
+            "run_id": run_id,
             "is_background_job": True,
         }
         if context_data:
@@ -180,7 +172,7 @@ def execute_workflow_job(
         # Lazy import to avoid circular dependency
         from langflow.api.v1.endpoints import simple_run_flow
         
-        logger.info(f"[JOB] Starting workflow execution: run_id={run_id}, flow_id={flow_id}")
+        logger.info(f"[JOB] Starting workflow execution: job_id={job_id}, run_id={run_id}, flow_id={flow_id}")
         
         try:
             result = async_to_sync(simple_run_flow)(
@@ -196,19 +188,19 @@ def execute_workflow_job(
             import traceback
             error_traceback = traceback.format_exc()
             logger.error(
-                f"[JOB] Workflow execution raised exception: run_id={run_id}, "
+                f"[JOB] Workflow execution raised exception: job_id={job_id}, "
                 f"error={str(exec_error)}, traceback:\n{error_traceback}"
             )
             # Re-raise to be caught by outer exception handler
             # Pass the exception object so outer handler can access it
             raise exec_error
         
-        logger.info(f"[JOB] Workflow execution finished (no exceptions): run_id={run_id}")
+        logger.info(f"[JOB] Workflow execution finished (no exceptions): job_id={job_id}, run_id={run_id}")
         
         # Update execution record with success
         async def update_success():
             async with database_service.with_session() as session:
-                execution = await session.get(WorkflowExecutionTable, run_id)
+                execution = await session.get(WorkflowExecutionTable, job_id)
                 if execution:
                     execution.status = "COMPLETED"
                     execution.output_data = {
@@ -218,13 +210,13 @@ def execute_workflow_job(
                     execution.completed_at = datetime.now(timezone.utc)
                     execution.progress = 1.0
                     await session.commit()
-                    logger.info(f"[JOB] Status updated to COMPLETED: run_id={run_id}")
+                    logger.info(f"[JOB] Status updated to COMPLETED: job_id={job_id}")
                 else:
-                    logger.warning(f"[JOB] Execution record not found for run_id={run_id} when updating success")
+                    logger.warning(f"[JOB] Execution record not found for job_id={job_id} when updating success")
         
         async_to_sync(update_success)()
         
-        logger.info(f"[JOB] Workflow execution completed successfully: run_id={run_id}")
+        logger.info(f"[JOB] Workflow execution completed successfully: job_id={job_id}, run_id={run_id}")
         
         return {
             "run_id": run_id,
@@ -236,7 +228,7 @@ def execute_workflow_job(
         # Handle timeout
         async def update_timeout():
             async with database_service.with_session() as session:
-                execution = await session.get(WorkflowExecutionTable, run_id)
+                execution = await session.get(WorkflowExecutionTable, job_id)
                 if execution:
                     execution.status = "FAILED"
                     execution.error_message = "Workflow execution timed out"
@@ -244,7 +236,7 @@ def execute_workflow_job(
                     await session.commit()
         
         async_to_sync(update_timeout)()
-        logger.error(f"[JOB] Workflow execution timed out: run_id={run_id}")
+        logger.error(f"[JOB] Workflow execution timed out: job_id={job_id}")
         raise
         
     except Exception as e:
@@ -278,7 +270,7 @@ def execute_workflow_job(
                             break
         
         logger.error(
-            f"[JOB] Workflow execution failed: run_id={run_id}, "
+            f"[JOB] Workflow execution failed: job_id={job_id}, run_id={run_id}, "
             f"error={error_msg}, traceback:\n{error_traceback}"
         )
         
@@ -322,6 +314,7 @@ def execute_workflow_job(
                 flow_id=flow_id,
                 run_id=run_id,
                 error_message=error_msg,
+                execution_id=job_id,
                 component_id=component_id,
                 component_name=component_name,
                 component_type=component_type,
@@ -333,7 +326,7 @@ def execute_workflow_job(
                 },
                 retry_count=retry_count,
             )
-            logger.info(f"[JOB] Saved workflow error to database: run_id={run_id}, component={component_name}")
+            logger.info(f"[JOB] Saved workflow error to database: job_id={job_id}, component={component_name}")
         except Exception as error_save_err:
             logger.warning(f"[JOB] Failed to save workflow error to database: {error_save_err}")
         
@@ -347,7 +340,7 @@ def execute_workflow_job(
             # Error format is typically: "Error building Component <ComponentName>:" or "Error building Component <ComponentName>"
             import re
             
-            logger.info(f"[JOB] Attempting to extract component statuses from error message for execution: {run_id}")
+            logger.info(f"[JOB] Attempting to extract component statuses from error message for execution: {job_id}")
             logger.info(f"[JOB] Error message (first 500 chars): {error_msg[:500]}")
             
             # CRITICAL: Also check if we already have component statuses saved
@@ -359,14 +352,14 @@ def execute_workflow_job(
                     from langflow.services.database.models.component_execution.model import ComponentExecutionStatusTable
                     result = await session.exec(
                         select(ComponentExecutionStatusTable).where(
-                            ComponentExecutionStatusTable.execution_id == run_id
+                            ComponentExecutionStatusTable.execution_id == job_id
                         )
                     )
                     existing = result.all()
                     return len(existing)
             
             existing_count = async_to_sync(check_existing_statuses)()
-            logger.info(f"[JOB] Found {existing_count} existing component statuses for execution: {run_id}")
+            logger.info(f"[JOB] Found {existing_count} existing component statuses for execution: {job_id}")
             
             # If we already have component statuses, we don't need to extract from error
             # But we should still try to extract in case some components failed before reporting
@@ -455,6 +448,7 @@ def execute_workflow_job(
                         
                         logger.info(f"[JOB] Saving component status: component_name={component_name}, vertex_id={vertex_id}")
                         update_component_status_sync(
+                            execution_id=job_id,
                             run_id=run_id,
                             component_id=vertex_id,
                             status="FAILED",
@@ -472,7 +466,7 @@ def execute_workflow_job(
         
         async def update_error():
             async with database_service.with_session() as session:
-                execution = await session.get(WorkflowExecutionTable, run_id)
+                execution = await session.get(WorkflowExecutionTable, job_id)
                 if execution:
                     # Only update to FAILED if not already in a terminal state
                     # This prevents overwriting COMPLETED status if there's a race condition
@@ -481,14 +475,14 @@ def execute_workflow_job(
                         execution.error_message = error_msg[:1000]  # Limit error message length
                         execution.completed_at = datetime.now(timezone.utc)
                         await session.commit()
-                        logger.info(f"[JOB] Status updated to FAILED: run_id={run_id}")
+                        logger.info(f"[JOB] Status updated to FAILED: job_id={job_id}")
                     else:
                         logger.warning(
                             f"[JOB] Not updating status to FAILED - already in terminal state: "
-                            f"run_id={run_id}, current_status={execution.status}"
+                            f"job_id={job_id}, current_status={execution.status}"
                         )
                 else:
-                    logger.warning(f"[JOB] Execution record not found for run_id={run_id} when updating error")
+                    logger.warning(f"[JOB] Execution record not found for job_id={job_id} when updating error")
         
         async_to_sync(update_error)()
         
@@ -500,7 +494,7 @@ def execute_workflow_job(
                 new_retry_count = retry_count + 1
                 logger.info(
                     f"[JOB] Retry enabled: retrying workflow execution "
-                    f"(attempt {new_retry_count}/{max_retries}): run_id={run_id}"
+                    f"(attempt {new_retry_count}/{max_retries}): job_id={job_id}, run_id={run_id}"
                 )
                 
                 # Update context_data with new retry count
@@ -515,33 +509,33 @@ def execute_workflow_job(
                 logger.info(f"[JOB] Waiting {wait_time} seconds before retry...")
                 time.sleep(wait_time)
                 
-                # For retry, create a new Celery job (new run_id)
-                # The retry will be a completely new execution
-                from langflow.api.v1.jobs import execute_workflow_job
-                new_job = execute_workflow_job.delay(
-                    flow_id=flow_id,
-                    user_id=user_id,
-                    input_request_data=input_request_data,
-                    context_data=context_data,
-                )
-                new_run_id = new_job.id
+                # Create new run_id for retry
+                from uuid import uuid4
+                new_run_id = str(uuid4())
                 
                 # Retry the workflow execution
                 try:
-                    # Update original execution record to show retry attempt
+                    # Update execution record to show retry attempt
                     async def update_retry():
                         async with database_service.with_session() as session:
-                            execution = await session.get(WorkflowExecutionTable, run_id)
+                            execution = await session.get(WorkflowExecutionTable, job_id)
                             if execution:
-                                execution.status = "FAILED"
-                                execution.error_message = f"Retrying (attempt {new_retry_count}/{max_retries}): {error_msg[:500]}. New run_id: {new_run_id}"
-                                execution.completed_at = datetime.now(timezone.utc)
+                                execution.status = "RUNNING"
+                                execution.error_message = f"Retrying (attempt {new_retry_count}/{max_retries}): {error_msg[:500]}"
+                                execution.started_at = datetime.now(timezone.utc)
                                 await session.commit()
                     
                     async_to_sync(update_retry)()
                     
-                    # Wait for the new job to complete
-                    return new_job.get(timeout=None)
+                    # Recursively call execute_workflow_job with new run_id and updated retry_count
+                    return execute_workflow_job(
+                        flow_id=flow_id,
+                        user_id=user_id,
+                        input_request_data=input_request_data,
+                        context_data=context_data,
+                        run_id=new_run_id,
+                        job_id=job_id,  # Keep same job_id for tracking
+                    )
                 except Exception as retry_err:
                     logger.error(f"[JOB] Retry attempt {new_retry_count} also failed: {retry_err}")
                     # Save the retry error
@@ -551,6 +545,7 @@ def execute_workflow_job(
                             flow_id=flow_id,
                             run_id=new_run_id,
                             error_message=f"Retry attempt {new_retry_count} failed: {str(retry_err)}",
+                            execution_id=job_id,
                             error_type=type(retry_err).__name__,
                             retry_count=new_retry_count,
                         )
@@ -559,7 +554,7 @@ def execute_workflow_job(
                     raise
             else:
                 logger.warning(
-                    f"[JOB] Max retries ({max_retries}) reached for run_id={run_id}, "
+                    f"[JOB] Max retries ({max_retries}) reached for job_id={job_id}, "
                     f"stopping retry attempts"
                 )
         

@@ -384,25 +384,21 @@ export default function RuntimeAnalysisModal({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent 
-        className="max-w-[95vw] w-full h-[90vh] max-h-[90vh] flex flex-col p-0 border-2 border-primary/20 shadow-2xl" 
+        className="max-w-[95vw] w-full h-[90vh] max-h-[90vh] flex flex-col p-0" 
         {...({ hideCloseButton: true } as any)}
       >
         {/* Header */}
-        <div className="px-6 py-4 border-b-2 border-primary/30 bg-gradient-to-r from-background via-muted/30 to-background flex items-center justify-between backdrop-blur-sm">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-primary/10 border border-primary/20">
-              <ForwardedIconComponent name="Sparkles" className="h-5 w-5 text-primary" />
-            </div>
-            <div className="flex flex-col">
-              <h2 className="text-lg font-bold tracking-tight">Stream Analyser</h2>
-              {currentRunId && (
-                <span className="text-xs text-muted-foreground font-mono mt-0.5">
-                  Run ID: {currentRunId.slice(0, 8)}...
-                </span>
-              )}
-            </div>
+        <div className="p-4 border-b flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ForwardedIconComponent name="Sparkles" className="h-5 w-5 text-primary" />
+            <h2 className="font-semibold">Stream Analyser</h2>
+            {currentRunId && (
+              <span className="text-xs text-muted-foreground">
+                Run: {currentRunId.slice(0, 8)}...
+              </span>
+            )}
           </div>
-          <Button variant="ghost" size="sm" onClick={() => setOpen(false)} className="hover:bg-destructive/10 hover:text-destructive">
+          <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>
             <ForwardedIconComponent name="X" className="h-4 w-4" />
           </Button>
         </div>
@@ -430,51 +426,41 @@ export default function RuntimeAnalysisModal({
           ) : currentRun ? (
             <div className="flex flex-1 overflow-hidden">
               {/* Left Sidebar - Component Errors and Outputs */}
-              <div className="w-80 border-r-2 border-primary/20 bg-gradient-to-b from-background to-muted/20 flex flex-col">
-                <div className="flex-1 overflow-y-auto p-4 space-y-6">
+              <div className="w-80 border-r bg-muted/30 flex flex-col">
+                <div className="flex-1 overflow-y-auto p-3">
                   {/* Component Errors - Shown first */}
-                  <div>
-                    <div className="flex items-center gap-2 mb-3 px-2">
-                      <ForwardedIconComponent name="AlertCircle" className="h-4 w-4 text-destructive" />
-                      <h3 className="text-sm font-bold text-foreground uppercase tracking-wide">
-                        Component Errors
-                      </h3>
-                      <span className="ml-auto text-xs font-semibold text-destructive bg-destructive/10 px-2 py-0.5 rounded-full">
-                        {currentRun.errors.length}
-                      </span>
-                    </div>
+                  <div className="mb-4">
+                    <h3 className="text-xs font-semibold text-destructive mb-2 px-2">
+                      Component Errors ({currentRun.errors.length})
+                    </h3>
                     {currentRun.errors.length === 0 ? (
-                      <div className="text-xs text-muted-foreground p-4 text-center bg-muted/30 rounded-lg border border-dashed border-muted-foreground/20">
-                        <ForwardedIconComponent name="CheckCircle2" className="h-5 w-5 mx-auto mb-2 text-green-500 opacity-50" />
+                      <div className="text-xs text-muted-foreground p-2 text-center">
                         No errors found
                       </div>
                     ) : (
-                      <div className="space-y-2">
+                      <div className="space-y-1">
                         {currentRun.errors.map((error, idx) => {
                           const errorId = error.id || String(idx);
                           const isSelected = selectedErrors.has(errorId);
                           return (
                             <div
                               key={errorId}
-                              className={`p-3 rounded-lg cursor-pointer transition-all ${
-                                isSelected 
-                                  ? "bg-destructive/15 border-2 border-destructive shadow-lg ring-2 ring-destructive/20" 
-                                  : "bg-background/50 hover:bg-destructive/5 border border-destructive/30 hover:border-destructive/50 hover:shadow-md"
+                              className={`p-2 rounded-md cursor-pointer transition-colors ${
+                                isSelected ? "bg-destructive/20 border border-destructive" : "bg-destructive/5 hover:bg-destructive/10 border border-destructive/50"
                               }`}
                               onClick={() => toggleErrorSelection(errorId)}
                             >
-                              <div className="flex items-start gap-3">
+                              <div className="flex items-start gap-2">
                                 <Checkbox
                                   checked={isSelected}
                                   onCheckedChange={() => toggleErrorSelection(errorId)}
                                   onClick={(e) => e.stopPropagation()}
-                                  className="mt-0.5"
                                 />
                                 <div className="flex-1 min-w-0">
-                                  <div className="text-sm font-semibold text-destructive truncate mb-1">
+                                  <div className="text-xs font-semibold text-destructive truncate">
                                     {error.component_id || "Unknown Component"}
                                   </div>
-                                  <div className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
+                                  <div className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
                                     {error.error_message || error.error_type}
                                   </div>
                                 </div>
@@ -487,49 +473,39 @@ export default function RuntimeAnalysisModal({
                   </div>
 
                   {/* Component Outputs */}
-                  <div>
-                    <div className="flex items-center gap-2 mb-3 px-2">
-                      <ForwardedIconComponent name="FileText" className="h-4 w-4 text-primary" />
-                      <h3 className="text-sm font-bold text-foreground uppercase tracking-wide">
-                        Component Outputs
-                      </h3>
-                      <span className="ml-auto text-xs font-semibold text-primary bg-primary/10 px-2 py-0.5 rounded-full">
-                        {currentRun.outputs.length}
-                      </span>
-                    </div>
+                  <div className="mt-4">
+                    <h3 className="text-xs font-semibold text-muted-foreground mb-2 px-2">
+                      Component Outputs ({currentRun.outputs.length})
+                    </h3>
                     {currentRun.outputs.length === 0 ? (
-                      <div className="text-xs text-muted-foreground p-4 text-center bg-muted/30 rounded-lg border border-dashed border-muted-foreground/20">
-                        <ForwardedIconComponent name="FileX" className="h-5 w-5 mx-auto mb-2 text-muted-foreground opacity-50" />
+                      <div className="text-xs text-muted-foreground p-2 text-center">
                         No outputs available
                       </div>
                     ) : (
-                      <div className="space-y-2">
+                      <div className="space-y-1">
                         {currentRun.outputs.map((output, idx) => {
                           const outputId = output.id || String(output.timestamp || idx);
                           const isSelected = selectedOutputs.has(outputId);
                           return (
                             <div
                               key={outputId}
-                              className={`p-3 rounded-lg cursor-pointer transition-all ${
-                                isSelected 
-                                  ? "bg-primary/10 border-2 border-primary shadow-lg ring-2 ring-primary/20" 
-                                  : "bg-background/50 hover:bg-primary/5 border border-border/50 hover:border-primary/30 hover:shadow-md"
+                              className={`p-2 rounded-md cursor-pointer transition-colors ${
+                                isSelected ? "bg-primary/10 border border-primary" : "bg-background hover:bg-muted border border-border"
                               }`}
                               onClick={() => toggleOutputSelection(outputId)}
                             >
-                              <div className="flex items-start gap-3">
+                              <div className="flex items-start gap-2">
                                 <Checkbox
                                   checked={isSelected}
                                   onCheckedChange={() => toggleOutputSelection(outputId)}
                                   onClick={(e) => e.stopPropagation()}
-                                  className="mt-0.5"
                                 />
                                 <div className="flex-1 min-w-0">
-                                  <div className="text-sm font-semibold text-foreground truncate mb-1">
+                                  <div className="text-xs font-semibold truncate">
                                     {output.component_id || output.sender_name || `Output ${idx + 1}`}
                                   </div>
                                   {output.timestamp && (
-                                    <div className="text-xs text-muted-foreground font-mono">
+                                    <div className="text-xs text-muted-foreground mt-0.5">
                                       {new Date(output.timestamp).toLocaleString()}
                                     </div>
                                   )}
@@ -548,17 +524,11 @@ export default function RuntimeAnalysisModal({
               <div className="flex-1 flex flex-col overflow-hidden">
                 {/* Selected Items Header */}
                 {(selectedOutputs.size > 0 || selectedErrors.size > 0) && (
-                  <div className="border-b-2 border-primary/20 bg-gradient-to-r from-primary/5 via-background to-primary/5 p-4 shadow-sm">
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-2">
-                        <ForwardedIconComponent name="CheckCircle2" className="h-4 w-4 text-primary" />
-                        <h3 className="text-sm font-bold text-foreground">
-                          Selected for Analysis
-                        </h3>
-                        <span className="text-xs font-semibold text-primary bg-primary/15 px-2 py-0.5 rounded-full">
-                          {selectedOutputs.size + selectedErrors.size}
-                        </span>
-                      </div>
+                  <div className="border-b bg-background p-3">
+                    <div className="flex items-center justify-between mb-2">
+                      <h3 className="text-sm font-semibold">
+                        Selected for Analysis ({selectedOutputs.size + selectedErrors.size})
+                      </h3>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {/* Selected Outputs */}
@@ -573,10 +543,10 @@ export default function RuntimeAnalysisModal({
                           return (
                             <div
                               key={`output-${outputId}`}
-                              className="flex items-center gap-2 px-3 py-2 rounded-lg bg-primary/10 border border-primary/30 shadow-sm hover:shadow-md transition-all text-xs relative group"
+                              className="flex items-center gap-1 px-2 py-1 rounded-md bg-primary/10 border border-primary/20 text-xs relative"
                             >
-                              <ForwardedIconComponent name="CheckCircle2" className="h-3.5 w-3.5 text-primary flex-shrink-0" />
-                              <span className="font-semibold truncate max-w-[150px] text-foreground">
+                              <ForwardedIconComponent name="CheckCircle2" className="h-3 w-3 text-primary" />
+                              <span className="font-medium truncate max-w-[150px]">
                                 {output.component_id || output.sender_name || `Output ${idx + 1}`}
                               </span>
                               <Button
@@ -620,10 +590,10 @@ export default function RuntimeAnalysisModal({
                           return (
                             <div
                               key={`error-${errorId}`}
-                              className="flex items-center gap-2 px-3 py-2 rounded-lg bg-destructive/10 border border-destructive/30 shadow-sm hover:shadow-md transition-all text-xs relative group"
+                              className="flex items-center gap-1 px-2 py-1 rounded-md bg-destructive/10 border border-destructive/20 text-xs relative"
                             >
-                              <ForwardedIconComponent name="AlertCircle" className="h-3.5 w-3.5 text-destructive flex-shrink-0" />
-                              <span className="font-semibold truncate max-w-[150px] text-destructive">
+                              <ForwardedIconComponent name="AlertCircle" className="h-3 w-3 text-destructive" />
+                              <span className="font-medium truncate max-w-[150px] text-destructive">
                                 {error.component_id || "Unknown"}
                               </span>
                               <Button
@@ -641,7 +611,7 @@ export default function RuntimeAnalysisModal({
                                 />
                               </Button>
                               {isExpanded && (
-                                <div className="absolute top-full left-0 mt-1 z-50 bg-background border-2 border-destructive/30 rounded-md shadow-xl p-3 max-w-md max-h-96 overflow-auto">
+                                <div className="absolute top-full left-0 mt-1 z-50 bg-background border rounded-md shadow-lg p-3 max-w-md max-h-96 overflow-auto">
                                   <div className="text-xs font-semibold mb-1 text-destructive">Error Details</div>
                                   <div className="text-xs text-muted-foreground mb-2">
                                     {error.created_at && new Date(error.created_at).toLocaleString()}
@@ -668,39 +638,29 @@ export default function RuntimeAnalysisModal({
                 )}
 
                 {/* Chat Interface */}
-                <div className="flex flex-col border-t-2 border-primary/20 flex-1 overflow-hidden">
+                <div className="flex flex-col border-t flex-1 overflow-hidden">
                   {/* Chat History */}
                   <div 
                     ref={chatHistoryRef}
                     className="flex-1 overflow-y-auto p-4 space-y-4 min-h-[200px]"
                   >
                     {chatHistory.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center h-full text-center py-12 px-4">
-                        <div className="p-4 rounded-full bg-primary/10 border border-primary/20 mb-4">
-                          <ForwardedIconComponent name="Sparkles" className="h-8 w-8 text-primary" />
-                        </div>
-                        <h3 className="text-lg font-semibold text-foreground mb-2">
-                          {selectedOutputs.size === 0 && selectedErrors.size === 0
-                            ? "Ready to Analyze"
-                            : "Start AI Analysis"}
-                        </h3>
-                        <p className="text-sm text-muted-foreground max-w-md leading-relaxed">
-                          {selectedOutputs.size === 0 && selectedErrors.size === 0
-                            ? "Select outputs or errors from the sidebar, then send a message to begin analysis"
-                            : "Send a message to start analyzing the selected items"}
-                        </p>
+                      <div className="text-sm text-muted-foreground text-center py-8">
+                        {selectedOutputs.size === 0 && selectedErrors.size === 0
+                          ? "Select outputs or errors from the sidebar and send a message to start analysis"
+                          : "Send a message to start AI analysis"}
                       </div>
                     ) : (
                       chatHistory.map((msg, idx) => (
                         <div
                           key={idx}
-                          className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"} mb-4`}
+                          className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
                         >
                           <div
-                            className={`max-w-[80%] rounded-xl p-4 shadow-md ${
+                            className={`max-w-[80%] rounded-lg p-3 ${
                               msg.role === "user"
-                                ? "bg-gradient-to-br from-primary to-primary/90 text-primary-foreground border border-primary/20"
-                                : "bg-muted/80 border border-border/50 backdrop-blur-sm"
+                                ? "bg-primary text-primary-foreground"
+                                : "bg-muted"
                             }`}
                           >
                             {msg.role === "assistant" ? (
@@ -726,34 +686,29 @@ export default function RuntimeAnalysisModal({
                   </div>
 
                   {/* Chat Input */}
-                  <div className="p-5 border-t-2 border-primary/20 bg-gradient-to-t from-background to-muted/20 shadow-inner">
-                    <div className="flex gap-3 items-end">
-                      <div className="flex-1 relative">
-                        <textarea
-                          value={chatMessage}
-                          onChange={(e) => setChatMessage(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && !e.shiftKey) {
-                              e.preventDefault();
-                              if (chatMessage.trim() && !isLoading) {
-                                sendMessage();
-                              }
+                  <div className="p-4 border-t bg-background">
+                    <div className="flex gap-2 items-end">
+                      <textarea
+                        value={chatMessage}
+                        onChange={(e) => setChatMessage(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            if (chatMessage.trim() && !isLoading) {
+                              sendMessage();
                             }
-                          }}
-                          placeholder="Ask about the workflow, outputs, or errors..."
-                          disabled={isLoading}
-                          className="w-full min-h-[70px] max-h-[140px] resize-none rounded-lg border-2 border-input bg-background px-4 py-3 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:border-primary disabled:cursor-not-allowed disabled:opacity-50 transition-all shadow-sm"
-                          rows={2}
-                        />
-                        <div className="absolute bottom-2 right-2 text-xs text-muted-foreground/70">
-                          Enter to send • Shift+Enter for new line
-                        </div>
-                      </div>
+                          }
+                        }}
+                        placeholder="Ask about the workflow, outputs, or errors... (Enter to send, Shift+Enter for new line)"
+                        disabled={isLoading}
+                        className="flex-1 min-h-[60px] max-h-[120px] resize-none rounded-md border border-input bg-background px-3 py-2.5 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 transition-all"
+                        rows={2}
+                      />
                       <Button
                         onClick={sendMessage}
                         disabled={!chatMessage.trim() || isLoading}
                         size="default"
-                        className="h-[70px] min-w-[70px] px-4 flex items-center justify-center transition-all hover:scale-105 disabled:hover:scale-100 shadow-md hover:shadow-lg disabled:shadow-sm"
+                        className="h-[60px] min-w-[60px] px-3 flex items-center justify-center transition-all hover:scale-105 disabled:hover:scale-100"
                       >
                         <ForwardedIconComponent 
                           name="Send" 
@@ -761,13 +716,10 @@ export default function RuntimeAnalysisModal({
                         />
                       </Button>
                     </div>
-                    <div className="flex items-center gap-2 mt-3 text-xs text-muted-foreground">
-                      <ForwardedIconComponent name="Info" className="h-3.5 w-3.5" />
-                      <span>
-                        {selectedOutputs.size === 0 && selectedErrors.size === 0
-                          ? "Select outputs or errors from the sidebar for detailed analysis"
-                          : `Ready to analyze ${selectedOutputs.size} output${selectedOutputs.size !== 1 ? 's' : ''} and ${selectedErrors.size} error${selectedErrors.size !== 1 ? 's' : ''}`}
-                      </span>
+                    <div className="text-xs text-muted-foreground mt-2.5">
+                      {selectedOutputs.size === 0 && selectedErrors.size === 0
+                        ? "Select outputs or errors from the sidebar for detailed analysis"
+                        : `Ready to analyze ${selectedOutputs.size} output(s) and ${selectedErrors.size} error(s)`}
                     </div>
                   </div>
                 </div>
