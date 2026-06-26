@@ -271,7 +271,27 @@ async def get_runtime_output(
         stmt = stmt.order_by(col(MessageTable.timestamp).desc()).limit(limit)
         
         messages = await session.exec(stmt)
-        message_list = list(messages)
+        # Convert to list and immediately extract all needed attributes to avoid lazy loading issues
+        message_list = []
+        for msg in messages:
+            try:
+                # Extract all needed fields now while session is active
+                message_list.append({
+                    "id": str(msg.id) if msg.id else None,
+                    "session_id": msg.session_id,
+                    "text": msg.text or "",
+                    "files": msg.files if msg.files else [],
+                    "sender": msg.sender,
+                    "sender_name": msg.sender_name,
+                    "timestamp": msg.timestamp,
+                    "category": msg.category,
+                    "properties": msg.properties,
+                    "content_blocks": msg.content_blocks,
+                })
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).error(f"[RUNTIME-OUTPUT] Error extracting message {msg.id}: {e}")
+                continue
         
         # Also get runtime output messages from database (RuntimeOutputTable)
         runtime_output_stmt = select(RuntimeOutputTable).where(RuntimeOutputTable.flow_id == str(flow_id))
@@ -306,23 +326,41 @@ async def get_runtime_output(
         
         # Convert runtime output records to message-like format
         for runtime_output in runtime_output_list:
-            nats_messages.append({
-                "id": str(runtime_output.id),
-                "session_id": runtime_output.run_id,
-                "text": json.dumps(runtime_output.result, indent=2) if runtime_output.result else "",
-                "files": [],
-                "data": runtime_output.result,
-                "sender": runtime_output.component_id or "component",
-                "sender_name": runtime_output.component_name or runtime_output.component_id or "Component",
-                "timestamp": runtime_output.created_at.isoformat() if runtime_output.created_at else None,
-                "category": "runtime_output",
-                "component_id": runtime_output.component_id,
-                "source": "runtime_output_table",
-                "execution_time": runtime_output.execution_time,
-                "result_type": runtime_output.result_type,
-                "success": runtime_output.success,
-                "error_message": runtime_output.error_message,
-            })
+            try:
+                # Safely serialize result - handle non-JSON-serializable objects
+                result_text = ""
+                result_data = None
+                if runtime_output.result:
+                    try:
+                        result_text = json.dumps(runtime_output.result, indent=2, default=str)
+                        result_data = runtime_output.result
+                    except (TypeError, ValueError) as e:
+                        # If result can't be serialized, convert to string
+                        result_text = str(runtime_output.result)
+                        result_data = {"raw": result_text}
+                
+                nats_messages.append({
+                    "id": str(runtime_output.id),
+                    "session_id": runtime_output.run_id,
+                    "text": result_text,
+                    "files": [],
+                    "data": result_data,
+                    "sender": runtime_output.component_id or "component",
+                    "sender_name": runtime_output.component_name or runtime_output.component_id or "Component",
+                    "timestamp": runtime_output.created_at.isoformat() if runtime_output.created_at else None,
+                    "category": "runtime_output",
+                    "component_id": runtime_output.component_id,
+                    "source": "runtime_output_table",
+                    "execution_time": runtime_output.execution_time,
+                    "result_type": runtime_output.result_type,
+                    "success": runtime_output.success,
+                    "error_message": runtime_output.error_message,
+                })
+            except Exception as e:
+                # Log and skip problematic records instead of failing entirely
+                import logging
+                logging.getLogger(__name__).error(f"[RUNTIME-OUTPUT] Error processing runtime output {runtime_output.id}: {e}")
+                continue
         
         # NOTE: NATS querying is disabled because workqueue streams only allow one consumer
         # Instead, messages are persisted to RuntimeOutputTable when consumed in component.py
@@ -354,20 +392,38 @@ async def get_runtime_output(
         # Deduplicate by message ID or timestamp+component_id
         all_messages = []
         
-        # Add database messages
+        # Helper function to ensure datetime is timezone-aware (UTC)
+        def ensure_aware(dt):
+            if dt is None:
+                return datetime.min.replace(tzinfo=timezone.utc)
+            if dt.tzinfo is None:
+                # Naive datetime - assume UTC
+                return dt.replace(tzinfo=timezone.utc)
+            return dt
+        
+        # Add database messages (now dicts)
         for msg in message_list:
+            ts = msg.get("timestamp")
             all_messages.append({
                 "source": "database",
                 "msg": msg,
-                "timestamp": msg.timestamp if msg.timestamp else datetime.min.replace(tzinfo=timezone.utc),
+                "timestamp": ensure_aware(ts),
             })
         
         # Add NATS messages
         for nats_msg in nats_messages:
+            ts = nats_msg.get("timestamp")
+            if isinstance(ts, str):
+                try:
+                    ts = datetime.fromisoformat(ts)
+                except (ValueError, TypeError):
+                    ts = datetime.now(timezone.utc)
+            elif ts is None:
+                ts = datetime.now(timezone.utc)
             all_messages.append({
                 "source": "nats",
                 "msg": nats_msg,
-                "timestamp": datetime.fromisoformat(nats_msg["timestamp"]) if isinstance(nats_msg["timestamp"], str) else datetime.now(timezone.utc),
+                "timestamp": ensure_aware(ts),
             })
         
         # Sort by timestamp descending and deduplicate
@@ -379,7 +435,8 @@ async def get_runtime_output(
         for item in all_messages:
             msg = item["msg"]
             if item["source"] == "database":
-                key = f"{msg.session_id}_{msg.timestamp}_{getattr(msg, 'component_id', '')}"
+                # msg is now a dict
+                key = f"{msg.get('session_id')}_{msg.get('timestamp')}_{msg.get('component_id', '')}"
             else:
                 key = f"{msg.get('session_id')}_{msg.get('timestamp')}_{msg.get('component_id', '')}"
             
@@ -394,81 +451,90 @@ async def get_runtime_output(
         # Include ALL messages from NATS stream to show complete component execution data
         output_data = []
         for item in unique_messages:
-            msg = item["msg"]
-            source = item["source"]
-            
-            if source == "database":
-                # Process database message (existing logic)
-                db_msg = msg
+            try:
+                msg = item["msg"]
+                source = item["source"]
                 
-                # Get component_id from properties.source.id
-                component_id = None
-                if db_msg.properties:
-                    # Properties is a Pydantic model, access source.id directly
-                    if hasattr(db_msg.properties, 'source') and db_msg.properties.source:
-                        component_id = db_msg.properties.source.id if hasattr(db_msg.properties.source, 'id') else None
-                    # Fallback: if properties is a dict (from JSON)
-                    elif isinstance(db_msg.properties, dict):
-                        source_dict = db_msg.properties.get("source", {})
-                        component_id = source_dict.get("id") if isinstance(source_dict, dict) else None
-                
-                # Extract actual data from message
-                # Try to parse JSON from text if it's a JSON string
-                parsed_data = None
-                message_text = db_msg.text or ""
-                
-                # If text looks like JSON, try to parse it
-                if message_text and (message_text.strip().startswith("{") or message_text.strip().startswith("[")):
+                if source == "database":
+                    # Process database message (now a dict, not ORM object)
+                    db_msg = msg
+                    
+                    # Get component_id from properties.source.id
+                    component_id = None
                     try:
-                        parsed_data = json.loads(message_text)
-                    except (json.JSONDecodeError, ValueError):
-                        pass  # Not JSON, keep as text
-                
-                # Extract data from content_blocks if available
-                content_data = None
-                if db_msg.content_blocks:
-                    try:
-                        blocks_data = []
-                        for block in db_msg.content_blocks:
-                            if isinstance(block, dict):
-                                blocks_data.append(block)
-                            elif hasattr(block, 'model_dump'):
-                                blocks_data.append(block.model_dump())
-                        if blocks_data:
-                            content_data = blocks_data
+                        properties = db_msg.get("properties")
+                        if properties:
+                            # Properties might be a Pydantic model or dict
+                            if hasattr(properties, 'source') and properties.source:
+                                component_id = properties.source.id if hasattr(properties.source, 'id') else None
+                            elif isinstance(properties, dict):
+                                source_dict = properties.get("source", {})
+                                component_id = source_dict.get("id") if isinstance(source_dict, dict) else None
                     except Exception:
                         pass
-                
-                # Use content_data if available, otherwise use parsed_data, otherwise None
-                final_data = content_data or parsed_data
-                
-                output_data.append({
-                    "id": str(db_msg.id),
-                    "session_id": db_msg.session_id,
-                    "text": message_text,
-                    "files": db_msg.files if db_msg.files else [],
-                    "data": final_data,
-                    "sender": db_msg.sender,
-                    "sender_name": db_msg.sender_name,
-                    "timestamp": db_msg.timestamp.isoformat() if db_msg.timestamp else None,
-                    "category": db_msg.category,
-                    "component_id": component_id,
-                })
-            else:
-                # Process NATS message (from stream)
-                nats_msg = msg
-                output_data.append({
-                    "id": nats_msg.get("id", "unknown"),
-                    "session_id": nats_msg.get("session_id", ""),
-                    "text": nats_msg.get("text", ""),
-                    "files": nats_msg.get("files", []),
-                    "data": nats_msg.get("data"),
-                    "sender": nats_msg.get("sender", "component"),
-                    "sender_name": nats_msg.get("sender_name", "Component"),
-                    "timestamp": nats_msg.get("timestamp"),
-                    "category": nats_msg.get("category", "runtime_output"),
-                    "component_id": nats_msg.get("component_id"),
-                })
+                    
+                    # Extract actual data from message
+                    # Try to parse JSON from text if it's a JSON string
+                    parsed_data = None
+                    message_text = db_msg.get("text") or ""
+                    
+                    # If text looks like JSON, try to parse it
+                    if message_text and (message_text.strip().startswith("{") or message_text.strip().startswith("[")):
+                        try:
+                            parsed_data = json.loads(message_text)
+                        except (json.JSONDecodeError, ValueError):
+                            pass  # Not JSON, keep as text
+                    
+                    # Extract data from content_blocks if available
+                    content_data = None
+                    try:
+                        content_blocks = db_msg.get("content_blocks")
+                        if content_blocks:
+                            blocks_data = []
+                            for block in content_blocks:
+                                if isinstance(block, dict):
+                                    blocks_data.append(block)
+                                elif hasattr(block, 'model_dump'):
+                                    blocks_data.append(block.model_dump())
+                            if blocks_data:
+                                content_data = blocks_data
+                    except Exception:
+                        pass
+                    
+                    # Use content_data if available, otherwise use parsed_data, otherwise None
+                    final_data = content_data or parsed_data
+                    
+                    timestamp = db_msg.get("timestamp")
+                    output_data.append({
+                        "id": db_msg.get("id"),
+                        "session_id": db_msg.get("session_id"),
+                        "text": message_text,
+                        "files": db_msg.get("files") or [],
+                        "data": final_data,
+                        "sender": db_msg.get("sender"),
+                        "sender_name": db_msg.get("sender_name"),
+                        "timestamp": timestamp.isoformat() if timestamp else None,
+                        "category": db_msg.get("category"),
+                        "component_id": component_id,
+                    })
+                else:
+                    # Process NATS message (from stream)
+                    nats_msg = msg
+                    output_data.append({
+                        "id": nats_msg.get("id", "unknown"),
+                        "session_id": nats_msg.get("session_id", ""),
+                        "text": nats_msg.get("text", ""),
+                        "files": nats_msg.get("files", []),
+                        "data": nats_msg.get("data"),
+                        "sender": nats_msg.get("sender", "component"),
+                        "sender_name": nats_msg.get("sender_name", "Component"),
+                        "timestamp": nats_msg.get("timestamp"),
+                        "category": nats_msg.get("category", "runtime_output"),
+                        "component_id": nats_msg.get("component_id"),
+                    })
+            except Exception as e:
+                logger.error(f"[RUNTIME-OUTPUT] Error processing message: {e}")
+                continue
         
         logger.info(f"[RUNTIME-OUTPUT] ✅ Returning {len(output_data)} output items for flow_id={flow_id}, session_id={actual_session_id or session_id}")
         
@@ -479,7 +545,12 @@ async def get_runtime_output(
             "count": len(output_data),
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        import traceback
+        import logging
+        error_logger = logging.getLogger(__name__)
+        error_logger.error(f"[RUNTIME-OUTPUT] ❌ Error in runtime-output endpoint: {e}")
+        error_logger.error(f"[RUNTIME-OUTPUT] ❌ Traceback: {traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail=f"Error fetching runtime output: {str(e)}") from e
 
 
 @router.get("/errors")
@@ -689,6 +760,24 @@ identify issues, and provide actionable solutions. Be thorough, specific, and fo
         if has_errors:
             error_details_list = []
             for idx, error in enumerate(processed_errors, 1):
+                # Handle error_details - it might be a dict, string, or None
+                error_details_str = 'No additional details provided'
+                if error.get('error_details'):
+                    error_details = error['error_details']
+                    if isinstance(error_details, dict):
+                        error_details_str = json.dumps(error_details, indent=2)
+                    elif isinstance(error_details, str):
+                        # If it's already a string, try to parse and reformat if it's JSON
+                        try:
+                            parsed = json.loads(error_details)
+                            error_details_str = json.dumps(parsed, indent=2)
+                        except (json.JSONDecodeError, TypeError):
+                            # If it's not valid JSON, use it as-is
+                            error_details_str = error_details
+                    else:
+                        # For other types, convert to string
+                        error_details_str = str(error_details)
+                
                 error_details_list.append(f"""
 **Error #{idx}:**
 - **Component:** {error['component_name']} (ID: {error['component_id']}, Type: {error['component_type']})
@@ -697,7 +786,7 @@ identify issues, and provide actionable solutions. Be thorough, specific, and fo
 - **Retry Count:** {error['retry_count']}
 - **Timestamp:** {error['timestamp']}
 {f"- **Stream Topic:** {error['stream_topic']}" if error.get('stream_topic') else ""}
-- **Error Details:** {json.dumps(error['error_details'], indent=2) if error['error_details'] else 'No additional details provided'}
+- **Error Details:** {error_details_str}
 """)
             
             error_analysis_section = f"""
