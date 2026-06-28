@@ -27,11 +27,11 @@ cd app/docker_example
 
 # Stop the postgres container if it's running
 echo "Stopping existing PostgreSQL container (if any)..."
-docker-compose down postgres 2>/dev/null || true
+docker compose down postgres 2>/dev/null || true
 
 # Start the postgres container
 echo "Starting PostgreSQL container..."
-if docker-compose up -d postgres; then
+if docker compose up -d postgres; then
     # Wait a moment for it to start
     echo "Waiting for PostgreSQL to be ready..."
     sleep 5
@@ -49,12 +49,12 @@ if docker-compose up -d postgres; then
         echo "You can now restart your backend server."
     else
         echo "❌ Container started but is not running. Check logs with:"
-        echo "   docker-compose logs postgres"
+        echo "   docker compose logs postgres"
         exit 1
     fi
 else
     echo "❌ Failed to start PostgreSQL container"
-    echo "Check logs with: docker-compose logs postgres"
+    echo "Check logs with: docker compose logs postgres"
     exit 1
 fi
 

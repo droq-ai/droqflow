@@ -12,25 +12,33 @@ from lfx.components._importing import import_mod
 
 if TYPE_CHECKING:
     from lfx.components.dfx.multiply import DFXMultiplyComponent
-    from lfx.components.dfx.embeddings import MiniLMEmbeddingsComponent
+    from lfx.components.dfx.embeddings import DFXEmbeddingsComponent
     from lfx.components.dfx.export_embeddings import DFXExportEmbeddingsDataComponent
-    from lfx.components.dfx.merge import DFXMergeComponent
-    from lfx.components.dfx.split import DFXSplitComponent
+    from lfx.components.dfx.telegram import DFXTelegramComponent
+
+# Explicitly import to ensure component discovery works
+# This bypasses the lazy import system that might be failing
+try:
+    from lfx.components.dfx.multiply import DFXMultiplyComponent
+    from lfx.components.dfx.embeddings import DFXEmbeddingsComponent
+    from lfx.components.dfx.export_embeddings import DFXExportEmbeddingsDataComponent
+    from lfx.components.dfx.telegram import DFXTelegramComponent
+except ImportError:
+    # If import fails, components will be discovered through lazy import
+    pass
 
 _dynamic_imports = {
     "DFXMultiplyComponent": "multiply",
-    "MiniLMEmbeddingsComponent": "embeddings",
+    "DFXEmbeddingsComponent": "embeddings",
     "DFXExportEmbeddingsDataComponent": "export_embeddings",
-    "DFXMergeComponent": "merge",
-    "DFXSplitComponent": "split",
+    "DFXTelegramComponent": "telegram",
 }
 
 __all__ = [
     "DFXMultiplyComponent",
-    "MiniLMEmbeddingsComponent",
+    "DFXEmbeddingsComponent",
     "DFXExportEmbeddingsDataComponent",
-    "DFXMergeComponent",
-    "DFXSplitComponent",
+    "DFXTelegramComponent",
 ]
 
 
